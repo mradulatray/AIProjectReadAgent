@@ -1,0 +1,41 @@
+import atexit
+import shutil
+import tempfile
+from pathlib import Path
+
+import pytest
+
+from app import main
+from app.config import Settings
+
+# The fixture template lives in the agent project, so tests run against a copy
+# outside it. The agent refuses to read a repo that overlaps its own folder.
+REPO_TEMPLATE = Path(__file__).parent / "fixtures" / "SampleApp"
+_TMP_ROOT = Path(tempfile.mkdtemp(prefix="agent-tests-"))
+atexit.register(shutil.rmtree, _TMP_ROOT, ignore_errors=True)
+SESSION_REPO = _TMP_ROOT / "SampleApp"
+shutil.copytree(REPO_TEMPLATE, SESSION_REPO)
+
+
+def make_settings(**overrides) -> Settings:
+    values = {"ios_project_path": str(SESSION_REPO)}
+    values.update(overrides)
+    return Settings(_env_file=None, **values)
+
+
+@pytest.fixture
+def settings() -> Settings:
+    return make_settings()
+
+
+@pytest.fixture
+def fixture_repo() -> Path:
+    return SESSION_REPO
+
+
+@pytest.fixture
+def client(monkeypatch):
+    from fastapi.testclient import TestClient
+
+    monkeypatch.setattr(main, "settings", make_settings())
+    return TestClient(main.app)

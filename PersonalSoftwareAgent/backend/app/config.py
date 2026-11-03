@@ -1,0 +1,81 @@
+from functools import lru_cache
+from pathlib import Path
+from typing import List
+
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+RUNTIME_DIR = PROJECT_ROOT / "runtime"
+
+# Directories that are never searched or read, wherever they appear in the repo.
+DEFAULT_EXCLUDED_DIRS = [
+    ".git",
+    "DerivedData",
+    "Pods",
+    "Carthage",
+    "build",
+    "Build",
+    ".build",
+    ".swiftpm",
+    "node_modules",
+    "xcuserdata",
+    ".idea",
+]
+
+# Files that may hold credentials. They are never searched or returned.
+SECRET_FILE_GLOBS = [
+    ".env",
+    ".env.*",
+    "*.p12",
+    "*.pem",
+    "*.key",
+    "*.mobileprovision",
+    "*.cer",
+    "*.keystore",
+    "*.jks",
+    "*.netrc",
+    "*secret*",
+    "*Secret*",
+    "*credential*",
+    "*Credential*",
+    "GoogleService-Info.plist",
+]
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(
+        env_file=PROJECT_ROOT / ".env",
+        env_file_encoding="utf-8",
+        extra="ignore",
+    )
+
+    # Absolute path to the iOS repository. Required.
+    ios_project_path: str = ""
+    # Optional: the expected project name. If set, the repo must match it.
+    ios_project_name: str = ""
+    # Extra directory names to exclude, comma separated.
+    extra_excluded_dirs: str = ""
+
+    # Claude Code CLI. It runs under the login of whoever starts the backend.
+    claude_bin: str = "claude"
+    # Empty uses the CLI's default model.
+    claude_model: str = ""
+    claude_timeout_seconds: int = 300
+    question_max_chars: int = 2_000
+
+    cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
+    log_level: str = "INFO"
+
+    @property
+    def excluded_dirs(self) -> List[str]:
+        extra = [d.strip() for d in self.extra_excluded_dirs.split(",") if d.strip()]
+        return DEFAULT_EXCLUDED_DIRS + extra
+
+    @property
+    def cors_origin_list(self) -> List[str]:
+        return [o.strip() for o in self.cors_origins.split(",") if o.strip()]
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()

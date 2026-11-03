@@ -1,0 +1,147 @@
+# Personal iOS Code Agent
+
+A local web app that answers questions about an existing iOS repository. Each question is answered by Claude through the Claude Code CLI, with read-only access to the repo. Answers are written explanations with file and line references. This project is kept separate from the repo.
+
+**Personal use only.** The agent runs under the Claude Code login of whoever starts the backend. Don't share it with teammates or expose it beyond your Mac: Anthropic's terms don't allow other people's questions to run on your Pro/Team/Max subscription. To share it with a team, switch to a company Anthropic API key (see "Sharing with a team").
+
+## How a question is answered
+
+1. The question is cleaned (control characters removed, max 2000 characters).
+2. The backend runs `claude -p` with the iOS repo as its working directory. The question is passed on stdin.
+3. Claude explores the code itself, using only these tools:
+   - **Read**: open a file
+   - **Grep**: search file contents
+   - **Glob**: find files by name
+4. Claude writes an answer in Markdown and cites code as `path/File.swift:LINE`.
+5. The backend checks each cited path. Only paths to real files in the repo (not secrets or excluded folders) are shown as references.
+
+Follow-up questions continue the same Claude session. "New conversation" starts a fresh one.
+
+## Why it can't change your code
+
+The CLI is started with:
+
+| Flag | Effect |
+|---|---|
+| `--tools Read,Grep,Glob` | No other tools exist in the session. There is no Edit, Write, Bash, WebFetch or WebSearch. |
+| `--allowedTools Read,Grep,Glob` | These tools run without a permission prompt. |
+| `--permission-mode dontAsk` | Anything that would need a prompt is denied. This includes reading files outside the repo. |
+| `--strict-mcp-config` | No MCP servers, such as Jira or Figma, are loaded. |
+| `--settings` deny rules | Secret-named files (`.env*`, `*.p12`, `*.pem`, `*secret*`, `GoogleService-Info.plist`, …) can't be read. |
+
+The question is never passed as a command-line argument, so it can't be interpreted as a flag.
+
+## Layout
+
+```
+PersonalSoftwareAgent/
+├── .env.example            copy to .env, set IOS_PROJECT_PATH
+├── backend/
+│   ├── app/
+│   │   ├── config.py       settings, excluded dirs, secret file patterns
+│   │   ├── repo.py         repo validation and path guards
+│   │   ├── claude_agent.py runs the Claude Code CLI read-only, checks citations
+│   │   └── main.py         FastAPI routes
+│   ├── tests/              pytest suite (Claude is faked) and a SampleApp fixture
+│   ├── requirements.txt
+│   └── requirements-dev.txt
+├── frontend/               React + TypeScript (Vite)
+├── scripts/start.sh        start backend and frontend in the background
+├── scripts/stop.sh         stop what start.sh started
+└── runtime/                logs and pid files (git-ignored)
+```
+
+## Requirements
+
+- macOS with Node.js 18+ and npm
+- Python 3.9+
+- Claude Code CLI, installed and logged in. Run `claude` once in a terminal and complete the login.
+
+## Install
+
+```bash
+cd ~/Desktop/"MY Agents"/PersonalSoftwareAgent
+python3 -m venv backend/.venv
+backend/.venv/bin/pip install -r backend/requirements-dev.txt
+(cd frontend && npm install)
+cp .env.example .env      # then set IOS_PROJECT_PATH
+```
+
+Rules the backend enforces on `IOS_PROJECT_PATH`:
+- It must be an absolute path to an existing directory, not `/` or your home folder.
+- It must contain an `.xcodeproj`, `.xcworkspace`, `Package.swift`, `Podfile` or Swift files in the top two levels.
+- The agent folder and the repo must not contain each other.
+
+## Run
+
+```bash
+scripts/start.sh     # backend http://127.0.0.1:8000, frontend http://localhost:5173
+scripts/stop.sh
+```
+
+Logs: `runtime/backend.log` and `runtime/frontend.log`. Each answer logs the number of Claude turns and the cost in USD, but not the question text.
+
+Health check: `curl http://127.0.0.1:8000/api/health`.
+
+## Use
+
+Open http://localhost:5173 and ask, for example:
+- "Where is the login API called and what happens on failure?"
+- "Explain how the job search results screen loads its data."
+- "Which APIs does the homepage call on launch?"
+
+A simple question takes 10–30 seconds. A broad "explain the whole flow" question can take a few minutes. The request times out after `CLAUDE_TIMEOUT_SECONDS`.
+
+The project's `CLAUDE.md` is loaded, so Claude also follows the repo's own architecture notes.
+
+## Configuration reference
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `IOS_PROJECT_PATH` | (required) | Absolute path to the iOS repo |
+| `IOS_PROJECT_NAME` | (unset) | Optional name the repo must match |
+| `EXTRA_EXCLUDED_DIRS` | (unset) | Extra folder names that are never cited, comma separated |
+| `CLAUDE_BIN` | `claude` | Claude Code CLI binary |
+| `CLAUDE_MODEL` | (CLI default) | Model alias or ID, for example `sonnet` to make answers cheaper and faster |
+| `CLAUDE_TIMEOUT_SECONDS` | 300 | Max time per answer |
+| `CORS_ORIGINS` | localhost:5173 | Allowed frontend origins |
+| `LOG_LEVEL` | INFO | Backend log level |
+
+## API
+
+- `GET /api/health`: repo state, Claude CLI version.
+- `POST /api/chat` with `{"question": "...", "session_id": "<optional, from the previous answer>"}`. It returns `answer` (Markdown), `citations`, `verified` (true when at least one citation was checked) and `session_id`.
+
+Errors use `{"error": {"code": "...", "message": "..."}}`. Codes:
+- `repo_unavailable` (503)
+- `claude_unavailable`, `claude_timeout`, `claude_failed` (502)
+- validation errors (422)
+- `internal_error` (500)
+
+## Tests
+
+```bash
+cd backend && .venv/bin/python -m pytest -q
+cd frontend && npm run typecheck && npm run build
+```
+
+The tests replace the CLI with a fake, so they never call Claude or use your quota. They check:
+- the exact read-only flags and the secret deny rules
+- that the question goes through stdin
+- citation checking
+- session resume
+- error mapping
+- that the repo stays byte-identical
+
+## Sharing with a team
+
+Don't share this version. To let teammates use one shared agent:
+1. Create an API key in the Claude Console under a company account.
+2. Set `ANTHROPIC_API_KEY` in `.env`. The CLI then bills that key per token instead of using your login.
+3. Review the CORS and host settings before exposing the backend beyond localhost.
+
+## Limitations
+
+- Answers depend on Claude finding the right code. Ask it to cite files, and check the references it gives.
+- Conversation history lives in the browser tab and the CLI session. Reloading the page starts over.
+- Citation checking only accepts paths without spaces.
