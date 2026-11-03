@@ -438,3 +438,6 @@ textarea {
     display: none;
   }
 }
+
+.platforms { display: inline-flex; gap: 4px; margin-right: 8px; }
+.platforms .ghost.active { background: var(--accent, #2563eb); color: #fff; border-color: transparent; }

@@ -15,6 +15,9 @@ _TMP_ROOT = Path(tempfile.mkdtemp(prefix="agent-tests-"))
 atexit.register(shutil.rmtree, _TMP_ROOT, ignore_errors=True)
 SESSION_REPO = _TMP_ROOT / "SampleApp"
 shutil.copytree(REPO_TEMPLATE, SESSION_REPO)
+ANDROID_TEMPLATE = Path(__file__).parent / "fixtures" / "SampleAndroid"
+SESSION_ANDROID = _TMP_ROOT / "SampleAndroid"
+shutil.copytree(ANDROID_TEMPLATE, SESSION_ANDROID)
 
 
 def make_settings(**overrides) -> Settings:
@@ -26,6 +29,11 @@ def make_settings(**overrides) -> Settings:
 @pytest.fixture
 def settings() -> Settings:
     return make_settings()
+
+
+@pytest.fixture
+def android_repo() -> Path:
+    return SESSION_ANDROID
 
 
 @pytest.fixture

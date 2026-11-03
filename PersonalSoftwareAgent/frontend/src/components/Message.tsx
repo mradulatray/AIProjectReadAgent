@@ -62,7 +62,12 @@ export function Message({ message }: { message: MessageType }) {
   return (
     <div className="row">
       <div className="bubble agent">
-        {r && (
+        {r?.status === "needs_clarification" && (
+          <div className="badge unverified">
+            {`Need more detail (confidence ${r.confidence ?? "?"}%) — please reply`}
+          </div>
+        )}
+        {r && r.status !== "needs_clarification" && (
           <div className={`badge ${r.verified ? "verified" : "unverified"}`}>
             {r.verified
               ? `Verified: ${r.citations.length} code reference${r.citations.length === 1 ? "" : "s"}`
@@ -97,7 +102,7 @@ export function Message({ message }: { message: MessageType }) {
         {r && r.citations.length > 0 && (
           <div className="citations" aria-label="Source references">
             {r.citations.map((c) => {
-              const ref = `${c.path}:${c.start_line}-${c.end_line}`;
+              const ref = `${c.platform ? c.platform + "/" : ""}${c.path}:${c.start_line}-${c.end_line}`;
               return <CopyPath key={ref} path={ref} label={ref} />;
             })}
           </div>

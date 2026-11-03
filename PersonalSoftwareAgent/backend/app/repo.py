@@ -1,6 +1,6 @@
-"""Validation and path guards for the configured iOS repository.
+"""Validation and path guards for the configured iOS and Android repositories.
 
-The repository is treated as read-only. Every path that reaches the file
+The repositories are treated as read-only. Every path that reaches the file
 system goes through `resolve_inside_repo`, which rejects anything that would
 escape the repository root or point at an excluded or secret file.
 """
@@ -11,6 +11,11 @@ from pathlib import Path
 from typing import List, Optional
 
 from .config import PROJECT_ROOT, SECRET_FILE_GLOBS, Settings
+
+PLATFORMS = ("ios", "android")
+ANDROID_ROOT_MARKERS = (
+    "settings.gradle", "settings.gradle.kts", "build.gradle", "build.gradle.kts", "gradlew",
+)
 
 
 class RepoError(Exception):
@@ -25,6 +30,7 @@ class RepoInfo:
     root: Path
     name: str
     markers: List[str]
+    platform: str = "ios"
 
 
 def _is_within(path: Path, parent: Path) -> bool:
@@ -35,48 +41,107 @@ def _is_within(path: Path, parent: Path) -> bool:
         return False
 
 
-def validate_repo(settings: Settings) -> RepoInfo:
-    raw = settings.ios_project_path.strip()
+def _platform_settings(settings: Settings, platform: str) -> tuple:
+    """Return (raw path, expected project name, env var name) for a platform."""
+    if platform == "ios":
+        return settings.ios_project_path, settings.ios_project_name, "IOS_PROJECT_PATH"
+    if platform == "android":
+        return settings.android_project_path, settings.android_project_name, "ANDROID_PROJECT_PATH"
+    raise RepoError("bad_platform", f"Unknown platform '{platform}'.")
+
+
+def validate_repo(settings: Settings, platform: str = "ios") -> RepoInfo:
+    raw, expected_name, env_var = _platform_settings(settings, platform)
+    label = "iOS" if platform == "ios" else "Android"
+    raw = raw.strip()
     if not raw:
-        raise RepoError("not_configured", "IOS_PROJECT_PATH is not set in .env.")
+        raise RepoError("not_configured", f"{env_var} is not set in .env.")
 
     candidate = Path(raw).expanduser()
     if not candidate.is_absolute():
-        raise RepoError("not_absolute", "IOS_PROJECT_PATH must be an absolute path.")
+        raise RepoError("not_absolute", f"{env_var} must be an absolute path.")
     if not candidate.exists():
-        raise RepoError("not_found", "IOS_PROJECT_PATH does not exist.")
+        raise RepoError("not_found", f"{env_var} does not exist.")
 
     root = candidate.resolve()
     if not root.is_dir():
-        raise RepoError("not_directory", "IOS_PROJECT_PATH must point to a directory.")
+        raise RepoError("not_directory", f"{env_var} must point to a directory.")
 
     home = Path.home().resolve()
     if root == Path(root.anchor) or root == home:
-        raise RepoError("too_broad", "IOS_PROJECT_PATH is too broad (root or home folder).")
+        raise RepoError("too_broad", f"{env_var} is too broad (root or home folder).")
 
-    # The agent must never live inside the iOS repo, and the repo must not
-    # contain the agent. Either would break the isolation rule.
+    # The agent must never live inside a repo, and a repo must not contain the
+    # agent. Either would break the isolation rule.
     if _is_within(PROJECT_ROOT, root) or _is_within(root, PROJECT_ROOT):
-        raise RepoError("overlap", "The agent folder and the iOS repo must be separate folders.")
+        raise RepoError("overlap", f"The agent folder and the {label} repo must be separate folders.")
 
-    markers = _detect_markers(root)
-    if not markers:
-        raise RepoError(
-            "not_ios_project",
-            "No Xcode project, workspace, Package.swift, Podfile or Swift files found at the top levels.",
-        )
+    if platform == "ios":
+        markers = _detect_markers(root)
+        if not markers:
+            raise RepoError(
+                "not_ios_project",
+                "No Xcode project, workspace, Package.swift, Podfile or Swift files found at the top levels.",
+            )
+    else:
+        markers = _detect_android_markers(root)
+        if not markers:
+            raise RepoError(
+                "not_android_project",
+                "No Gradle build files (settings.gradle, build.gradle, gradlew) found at the top levels.",
+            )
 
     name = root.name
-    if settings.ios_project_name.strip():
-        expected = settings.ios_project_name.strip()
-        names = {name} | {m.rsplit(".", 1)[0] for m in markers if m.endswith((".xcodeproj", ".xcworkspace"))}
+    expected = expected_name.strip()
+    if expected:
+        names = {name}
+        if platform == "ios":
+            names |= {m.rsplit(".", 1)[0] for m in markers if m.endswith((".xcodeproj", ".xcworkspace"))}
         if expected not in names:
             raise RepoError(
                 "wrong_project",
-                f"Expected project '{expected}' but found {sorted(names)}. Check IOS_PROJECT_PATH.",
+                f"Expected project '{expected}' but found {sorted(names)}. Check {env_var}.",
             )
 
-    return RepoInfo(root=root, name=name, markers=markers)
+    return RepoInfo(root=root, name=name, markers=markers, platform=platform)
+
+
+def resolve_repos(settings: Settings, platform: str) -> List[RepoInfo]:
+    """Repos to search for a question. 'both' uses every configured and valid repo."""
+    if platform in PLATFORMS:
+        return [validate_repo(settings, platform)]
+    if platform != "both":
+        raise RepoError("bad_platform", f"Unknown platform '{platform}'.")
+
+    repos: List[RepoInfo] = []
+    first_error: Optional[RepoError] = None
+    for plat in PLATFORMS:
+        raw, _, _ = _platform_settings(settings, plat)
+        if not raw.strip():
+            continue  # not configured: skip silently in 'both' mode
+        try:
+            repos.append(validate_repo(settings, plat))
+        except RepoError as exc:
+            first_error = first_error or exc
+    if first_error is not None:
+        raise first_error  # a configured repo is broken: say so rather than silently ignore it
+    if not repos:
+        raise RepoError("not_configured", "Neither IOS_PROJECT_PATH nor ANDROID_PROJECT_PATH is set in .env.")
+    if len(repos) == 2 and (_is_within(repos[0].root, repos[1].root) or _is_within(repos[1].root, repos[0].root)):
+        raise RepoError("overlap", "The iOS and Android repos must be separate folders.")
+    return repos
+
+
+def _detect_android_markers(root: Path) -> List[str]:
+    found: List[str] = []
+    for entry in root.iterdir():
+        if entry.name in ANDROID_ROOT_MARKERS and entry.is_file():
+            found.append(entry.name)
+        elif entry.is_dir() and entry.name not in (".git", ".gradle", "build"):
+            for child in entry.iterdir():
+                if child.name in ("build.gradle", "build.gradle.kts", "AndroidManifest.xml") and child.is_file():
+                    found.append(f"{entry.name}/{child.name}")
+    return found
 
 
 def _detect_markers(root: Path) -> List[str]:

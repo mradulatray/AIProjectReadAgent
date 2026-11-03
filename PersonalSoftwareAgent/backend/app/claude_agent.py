@@ -13,21 +13,68 @@ import subprocess
 from dataclasses import dataclass
 from typing import List, Optional
 
-from .config import SECRET_FILE_GLOBS, Settings
+from .config import SECRET_DIRS, SECRET_FILE_GLOBS, Settings
 from .repo import RepoInfo, resolve_inside_repo
 
 logger = logging.getLogger("agent")
 
 READ_ONLY_TOOLS = "Read,Grep,Glob"
 
-SYSTEM_PROMPT = """You answer questions about the iOS codebase in the current working directory.
-You have read-only access: you can read and search files, but you cannot edit files or run commands. Never claim to have changed anything.
+PLATFORM_LABELS = {"ios": "iOS (Swift)", "android": "Android (Kotlin/Java)"}
+CITE_EXAMPLES = {"ios": "File.swift", "android": "File.kt"}
+
+COMMON_PROMPT = """You have read-only access: you can read and search files, but you cannot edit files or run commands. Never claim to have changed anything.
 Explore the code before answering. Base every statement on code you actually read; if you could not find something, say so instead of guessing.
-Write the answer in Markdown for a developer. Cite code as `relative/path/File.swift:LINE` or `relative/path/File.swift:START-END`, with paths relative to the repository root.
-Keep the answer focused on the question. Include short code excerpts only where they help."""
+Write the answer in Markdown for a developer.
+ANSWER QUALITY: relevance and accuracy matter more than brevity. Answer exactly what was asked, starting with the direct answer. Then include every detail that is needed to fully and correctly answer it (the relevant files, functions, flow steps, conditions, and short code excerpts), and nothing unrelated. Do not pad: no preamble, no recap, no generic background, no speculation. Trace the real code path end to end and verify each claim in the code before stating it; cite each claim with `path:line`. If something is unclear or not found, say so rather than guessing.
+Always write each cited path in full, from the repository root. Never shorten it to a folder name or write it relative to another file.
+
+CONFIDENCE PROTOCOL (mandatory). The very first line of every reply must be exactly `CONFIDENCE: <0-100>`, your honest confidence that you can answer the user's question correctly and completely.
+- Rate low (below {threshold}) when the question is ambiguous, could refer to several different features/screens/APIs, lacks a detail you need (platform, screen, flow, which of several matches), or the code you found does not clearly settle it.
+- If your confidence is below {threshold}: after that first line write ONLY 1-3 short, specific clarifying questions as a bullet list. Do not attempt an answer yet.
+- If your confidence is {threshold} or higher: after that first line write the answer.
+- When the user replies to your clarifying questions, re-explore if needed and then give the accurate answer (it should now be {threshold}+ confidence; only ask again if something essential is still missing)."""
+
+
+def build_system_prompt(repos: List[RepoInfo], threshold: int = 80) -> str:
+    common = COMMON_PROMPT.replace("{threshold}", str(threshold))
+    if len(repos) == 1:
+        repo = repos[0]
+        ext = CITE_EXAMPLES[repo.platform]
+        return (
+            f"You answer questions about the {PLATFORM_LABELS[repo.platform]} codebase in the current working directory.\n"
+            f"{common}\n"
+            f"Cite code as `relative/path/{ext}:LINE` or `relative/path/{ext}:START-END`, with paths relative to the repository root."
+        )
+    lines = [f"- {PLATFORM_LABELS[r.platform]}: {r.root}  (cite as `{r.platform}/<path relative to that repo root>`)" for r in repos]
+    return (
+        "You answer questions about the iOS and Android codebases of the same app. Two repositories are readable:\n"
+        + "\n".join(lines) + "\n"
+        "Search the repository that matches the question. When the question compares the platforms, read both and say clearly which behaviour belongs to which platform. "
+        "If the question names one platform, use only that repository.\n"
+        f"{common}\n"
+        "Cite code as `ios/<path>:LINE` or `android/<path>:LINE` (or `:START-END`), with the path relative to that platform's repository root."
+    )
+
 
 # `path/File.swift:12` or `path/File.swift:12-40`, optionally wrapped in backticks.
 CITATION_PATTERN = re.compile(r"([A-Za-z0-9_@+\-./]+\.[A-Za-z0-9]+):(\d+)(?:-(\d+))?")
+
+
+CONFIDENCE_PATTERN = re.compile(r"^\s*\**CONFIDENCE:?\**\s*(\d{1,3})\s*%?\**[ \t]*\n?", re.IGNORECASE)
+
+
+def parse_confidence(text: str, threshold: int):
+    """Split the leading `CONFIDENCE: N` line from the reply.
+
+    Returns (body, confidence, needs_clarification). A reply without the line is
+    treated as an ordinary answer (confidence None).
+    """
+    match = CONFIDENCE_PATTERN.match(text)
+    if not match:
+        return text.strip(), None, False
+    confidence = min(100, int(match.group(1)))
+    return text[match.end():].strip(), confidence, confidence < threshold
 
 
 class ClaudeError(Exception):
@@ -44,15 +91,18 @@ class ClaudeAnswer:
     citations: List[dict]
     num_turns: int
     cost_usd: Optional[float]
+    confidence: Optional[int] = None
+    needs_clarification: bool = False
 
 
 def _permission_settings() -> str:
     # Claude Code also applies Read deny rules to Grep and Glob.
     deny = [f"Read(**/{glob})" for glob in SECRET_FILE_GLOBS]
+    deny += [f"Read(**/{d}/**)" for d in SECRET_DIRS]
     return json.dumps({"permissions": {"deny": deny}})
 
 
-def build_command(settings: Settings, session_id: Optional[str]) -> List[str]:
+def build_command(settings: Settings, session_id: Optional[str], repos: List[RepoInfo]) -> List[str]:
     cmd = [
         settings.claude_bin,
         "-p",
@@ -62,8 +112,11 @@ def build_command(settings: Settings, session_id: Optional[str]) -> List[str]:
         "--permission-mode", "dontAsk",
         "--strict-mcp-config",
         "--settings", _permission_settings(),
-        "--append-system-prompt", SYSTEM_PROMPT,
+        "--append-system-prompt", build_system_prompt(repos, settings.confidence_threshold),
     ]
+    # The first repo is the working directory; any others are added as readable folders.
+    for extra in repos[1:]:
+        cmd += ["--add-dir", str(extra.root)]
     if settings.claude_model.strip():
         cmd += ["--model", settings.claude_model.strip()]
     if session_id:
@@ -71,13 +124,13 @@ def build_command(settings: Settings, session_id: Optional[str]) -> List[str]:
     return cmd
 
 
-def ask_claude(repo: RepoInfo, question: str, settings: Settings, session_id: Optional[str] = None) -> ClaudeAnswer:
+def ask_claude(repos: List[RepoInfo], question: str, settings: Settings, session_id: Optional[str] = None) -> ClaudeAnswer:
     # The question goes in on stdin, never as an argument, so it cannot be read as a CLI flag.
     try:
         proc = subprocess.run(
-            build_command(settings, session_id),
+            build_command(settings, session_id, repos),
             input=question,
-            cwd=str(repo.root),
+            cwd=str(repos[0].root),
             capture_output=True,
             text=True,
             timeout=settings.claude_timeout_seconds,
@@ -98,11 +151,14 @@ def ask_claude(repo: RepoInfo, question: str, settings: Settings, session_id: Op
         logger.warning("claude error result subtype=%s", result.get("subtype"))
         raise ClaudeError("claude_failed", str(result.get("result") or "Claude could not answer this question."))
 
-    text = str(result.get("result") or "").strip()
+    raw = str(result.get("result") or "").strip()
+    text, confidence, needs_clarification = parse_confidence(raw, settings.confidence_threshold)
     return ClaudeAnswer(
         text=text,
+        confidence=confidence,
+        needs_clarification=needs_clarification,
         session_id=result.get("session_id"),
-        citations=extract_citations(text, repo, settings),
+        citations=[] if needs_clarification else extract_citations(text, repos, settings),
         num_turns=int(result.get("num_turns") or 0),
         cost_usd=result.get("total_cost_usd"),
     )
@@ -115,17 +171,45 @@ def _failure_message(stderr: str) -> str:
     return "Claude Code failed to answer. Check runtime/backend.log."
 
 
-def extract_citations(text: str, repo: RepoInfo, settings: Settings) -> List[dict]:
+def _locate(path: str, repos: List[RepoInfo], settings: Settings):
+    """Map a cited path to (repo, repo-relative path), or None if it is not a readable repo file."""
+    for repo in repos:  # absolute path inside a repo
+        prefix = str(repo.root) + "/"
+        if path.startswith(prefix):
+            rel = path[len(prefix):]
+            return (repo, rel) if resolve_inside_repo(repo, rel, settings) else None
+    if len(repos) > 1:  # `ios/...` or `android/...`
+        for repo in repos:
+            prefix = repo.platform + "/"
+            if path.startswith(prefix):
+                rel = path[len(prefix):]
+                return (repo, rel) if resolve_inside_repo(repo, rel, settings) else None
+    for repo in repos:
+        if resolve_inside_repo(repo, path, settings):
+            return repo, path
+    return None
+
+
+def extract_citations(text: str, repos, settings: Settings) -> List[dict]:
     """Collect `path:line` references from the answer that point to real repo files."""
+    if isinstance(repos, RepoInfo):
+        repos = [repos]
     seen = set()
     citations = []
     for match in CITATION_PATTERN.finditer(text):
         path = match.group(1).removeprefix("./")
         start = int(match.group(2))
         end = int(match.group(3) or start)
-        key = (path, start, end)
-        if key in seen or resolve_inside_repo(repo, path, settings) is None:
+        located = _locate(path, repos, settings)
+        if located is None:
+            continue
+        repo, rel = located
+        key = (repo.platform, rel, start, end)
+        if key in seen:
             continue
         seen.add(key)
-        citations.append({"path": path, "start_line": start, "end_line": max(start, end), "terms": []})
+        citations.append({
+            "path": rel, "platform": repo.platform,
+            "start_line": start, "end_line": max(start, end), "terms": [],
+        })
     return citations

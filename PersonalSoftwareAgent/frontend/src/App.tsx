@@ -1,7 +1,7 @@
 import { FormEvent, useEffect, useRef, useState } from "react";
 import { askQuestion, ApiError, getHealth } from "./api";
 import { Message as MessageView } from "./components/Message";
-import type { HealthResponse, Message } from "./types";
+import type { HealthResponse, Message, Platform } from "./types";
 
 const MAX_CHARS = 2000;
 
@@ -10,6 +10,7 @@ const EXAMPLES = [
   "Explain the complete login flow",
   "Where are error responses handled?",
   "How does the app store tokens?",
+  "Compare how iOS and Android handle login errors",
 ];
 
 export default function App() {
@@ -19,6 +20,7 @@ export default function App() {
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [healthError, setHealthError] = useState<string | null>(null);
   const [sessionId, setSessionId] = useState<string | null>(null);
+  const [platform, setPlatform] = useState<Platform>("both");
   const nextId = useRef(1);
   const endRef = useRef<HTMLDivElement>(null);
 
@@ -26,6 +28,10 @@ export default function App() {
     getHealth()
       .then((h) => {
         setHealth(h);
+        // Default to whatever is configured: both, or the single platform available.
+        const iosOk = h.repos.ios.valid;
+        const androidOk = h.repos.android.valid;
+        setPlatform(iosOk && androidOk ? "both" : androidOk ? "android" : "ios");
         setHealthError(null);
       })
       .catch((e: ApiError) => setHealthError(e.message));
@@ -43,7 +49,7 @@ export default function App() {
     setInput("");
     setBusy(true);
     try {
-      const response = await askQuestion(q, sessionId);
+      const response = await askQuestion(q, sessionId, platform);
       if (response.session_id) setSessionId(response.session_id);
       setMessages((m) => [...m, { id: nextId.current++, role: "agent", text: response.answer, response }]);
     } catch (e) {
@@ -66,7 +72,26 @@ export default function App() {
     setSessionId(null);
   }
 
-  const repoReady = health?.repo.valid ?? false;
+  function choosePlatform(p: Platform) {
+    if (busy || p === platform) return;
+    // A conversation belongs to one set of repos, so switching starts a new one.
+    setPlatform(p);
+    setMessages([]);
+    setSessionId(null);
+  }
+
+  const iosOk = health?.repos.ios.valid ?? false;
+  const androidOk = health?.repos.android.valid ?? false;
+  const platformReady = platform === "ios" ? iosOk : platform === "android" ? androidOk : iosOk || androidOk;
+  const repoReady = platformReady;
+  const repoName =
+    platform === "both"
+      ? [iosOk && `iOS: ${health?.repos.ios.name}`, androidOk && `Android: ${health?.repos.android.name}`].filter(Boolean).join(" · ")
+      : platform === "ios"
+        ? health?.repos.ios.name
+        : health?.repos.android.name;
+  const selectedError =
+    platform === "android" ? health?.repos.android.error : platform === "ios" ? health?.repos.ios.error : health?.repos.ios.error ?? health?.repos.android.error;
 
   return (
     <div className="app">
@@ -74,13 +99,27 @@ export default function App() {
         <div className="title">
           <span className="logo" aria-hidden>{"</>"}</span>
           <div>
-            <h1>iOS Code Agent</h1>
+            <h1>iOS + Android Code Agent</h1>
             <p className="sub">
-              {repoReady ? `Repo: ${health?.repo.name}` : "Repository not ready"}
+              {repoReady ? `Repo: ${repoName}` : "Repository not ready"}
             </p>
           </div>
         </div>
         <div className="top-actions">
+          <div className="platforms" role="group" aria-label="Platform">
+            {(["both", "ios", "android"] as Platform[]).map((p) => (
+              <button
+                key={p}
+                type="button"
+                className={`ghost ${platform === p ? "active" : ""}`}
+                aria-pressed={platform === p}
+                onClick={() => choosePlatform(p)}
+                disabled={busy}
+              >
+                {p === "both" ? "iOS + Android" : p === "ios" ? "iOS" : "Android"}
+              </button>
+            ))}
+          </div>
           <span className={`status ${repoReady ? "ok" : "bad"}`}>
             {repoReady ? "Ready" : "Not ready"}
           </span>
@@ -92,8 +131,8 @@ export default function App() {
 
       {(healthError || (health && !repoReady)) && (
         <div className="banner" role="alert">
-          {healthError ?? health?.repo.error?.message ?? "The repository is not configured."}
-          {" "}Set <code>IOS_PROJECT_PATH</code> in <code>.env</code> and restart the backend.
+          {healthError ?? selectedError?.message ?? "The repository is not configured."}
+          {" "}Set <code>IOS_PROJECT_PATH</code> / <code>ANDROID_PROJECT_PATH</code> in <code>.env</code> and restart the backend.
         </div>
       )}
 
@@ -135,7 +174,7 @@ export default function App() {
               void send(input);
             }
           }}
-          placeholder={repoReady ? "Ask about a screen, API, model or file…" : "Configure the repository first"}
+          placeholder={messages[messages.length - 1]?.response?.status === "needs_clarification" ? "Answer the questions above…" : repoReady ? "Ask about a screen, API, model or file…" : "Configure the repository first"}
           rows={2}
           disabled={!repoReady}
           aria-label="Question"

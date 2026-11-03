@@ -1,0 +1,3 @@
+class LoginRepository {
+  fun login() {}
+}

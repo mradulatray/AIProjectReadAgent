@@ -20,7 +20,14 @@ DEFAULT_EXCLUDED_DIRS = [
     "node_modules",
     "xcuserdata",
     ".idea",
+    # Android
+    ".gradle",
+    "keystore",
+    "captures",
 ]
+
+# Directories whose contents may hold credentials. Claude is denied Read access to them.
+SECRET_DIRS = ["keystore"]
 
 # Files that may hold credentials. They are never searched or returned.
 SECRET_FILE_GLOBS = [
@@ -39,6 +46,12 @@ SECRET_FILE_GLOBS = [
     "*credential*",
     "*Credential*",
     "GoogleService-Info.plist",
+    # Android
+    "google-services.json",
+    "keystore.properties",
+    "local.properties",
+    "*.apks",
+    "*.aab",
 ]
 
 
@@ -53,6 +66,9 @@ class Settings(BaseSettings):
     ios_project_path: str = ""
     # Optional: the expected project name. If set, the repo must match it.
     ios_project_name: str = ""
+    # Absolute path to the Android repository. Optional; enables Android questions.
+    android_project_path: str = ""
+    android_project_name: str = ""
     # Extra directory names to exclude, comma separated.
     extra_excluded_dirs: str = ""
 
@@ -61,6 +77,8 @@ class Settings(BaseSettings):
     # Empty uses the CLI's default model.
     claude_model: str = ""
     claude_timeout_seconds: int = 300
+    # Below this self-rated confidence (0-100) the agent asks clarifying questions before answering.
+    confidence_threshold: int = 80
     question_max_chars: int = 2_000
 
     cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"

@@ -1,4 +1,4 @@
-# Personal iOS Code Agent
+# Personal iOS + Android Code Agent
 
 A local web app that answers questions about an existing iOS repository. Each question is answered by Claude through the Claude Code CLI, with read-only access to the repo. Answers are written explanations with file and line references. This project is kept separate from the repo.
 
@@ -50,6 +50,14 @@ PersonalSoftwareAgent/
 ├── scripts/stop.sh         stop what start.sh started
 └── runtime/                logs and pid files (git-ignored)
 ```
+
+## iOS and Android
+
+Set `IOS_PROJECT_PATH` and/or `ANDROID_PROJECT_PATH` in `.env`. The chat page has an **iOS + Android / iOS / Android** switch:
+- **iOS + Android** reads both repos, so you can ask comparison questions. Citations are tagged `ios/` or `android/`.
+- Switching platform starts a new conversation.
+- Android secrets are blocked like iOS ones: `*.keystore`, `*.jks`, `keystore/`, `keystore.properties`, `local.properties`, `google-services.json`, `*.apks`, `*.aab`.
+- The Android path is optional. With only one path set, the agent works with that platform.
 
 ## Requirements
 
