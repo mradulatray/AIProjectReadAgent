@@ -1,4 +1,4 @@
-"""Answers questions by running the local Claude Code CLI against the iOS repo.
+"""Answers questions by running the local Claude Code CLI against the iOS, Android and Web repos.
 
 Claude gets only the Read, Grep and Glob tools, so it can explore the code but
 cannot edit files, run commands or reach the network. It runs under the Claude
@@ -14,14 +14,14 @@ from dataclasses import dataclass
 from typing import List, Optional
 
 from .config import SECRET_DIRS, SECRET_FILE_GLOBS, Settings
-from .repo import RepoInfo, resolve_inside_repo
+from .repo import PLATFORM_NAMES, RepoInfo, resolve_inside_repo
 
 logger = logging.getLogger("agent")
 
 READ_ONLY_TOOLS = "Read,Grep,Glob"
 
-PLATFORM_LABELS = {"ios": "iOS (Swift)", "android": "Android (Kotlin/Java)"}
-CITE_EXAMPLES = {"ios": "File.swift", "android": "File.kt"}
+PLATFORM_LABELS = {"ios": "iOS (Swift)", "android": "Android (Kotlin/Java)", "web": "Web (JavaScript/TypeScript)"}
+CITE_EXAMPLES = {"ios": "File.swift", "android": "File.kt", "web": "file.ts"}
 
 COMMON_PROMPT = """You have read-only access: you can read and search files, but you cannot edit files or run commands. Never claim to have changed anything.
 Explore the code before answering. Base every statement on code you actually read; if you could not find something, say so instead of guessing.
@@ -47,13 +47,16 @@ def build_system_prompt(repos: List[RepoInfo], threshold: int = 80) -> str:
             f"Cite code as `relative/path/{ext}:LINE` or `relative/path/{ext}:START-END`, with paths relative to the repository root."
         )
     lines = [f"- {PLATFORM_LABELS[r.platform]}: {r.root}  (cite as `{r.platform}/<path relative to that repo root>`)" for r in repos]
+    names = [PLATFORM_NAMES[r.platform] for r in repos]
+    joined = " and ".join(names) if len(names) == 2 else ", ".join(names[:-1]) + " and " + names[-1]
+    prefixes = " or ".join(f"`{r.platform}/<path>:LINE`" for r in repos)
     return (
-        "You answer questions about the iOS and Android codebases of the same app. Two repositories are readable:\n"
+        f"You answer questions about the {joined} codebases of the same product. {len(repos)} repositories are readable:\n"
         + "\n".join(lines) + "\n"
-        "Search the repository that matches the question. When the question compares the platforms, read both and say clearly which behaviour belongs to which platform. "
+        "Search the repository that matches the question. When the question compares platforms, read each relevant repository and say clearly which behaviour belongs to which platform. "
         "If the question names one platform, use only that repository.\n"
         f"{common}\n"
-        "Cite code as `ios/<path>:LINE` or `android/<path>:LINE` (or `:START-END`), with the path relative to that platform's repository root."
+        f"Cite code as {prefixes} (or `:START-END`), with the path relative to that platform's repository root."
     )
 
 
@@ -178,7 +181,7 @@ def _locate(path: str, repos: List[RepoInfo], settings: Settings):
         if path.startswith(prefix):
             rel = path[len(prefix):]
             return (repo, rel) if resolve_inside_repo(repo, rel, settings) else None
-    if len(repos) > 1:  # `ios/...` or `android/...`
+    if len(repos) > 1:  # `ios/...`, `android/...` or `web/...`
         for repo in repos:
             prefix = repo.platform + "/"
             if path.startswith(prefix):

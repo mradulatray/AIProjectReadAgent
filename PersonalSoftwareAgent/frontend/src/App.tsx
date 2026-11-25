@@ -1,7 +1,15 @@
 import { FormEvent, useEffect, useRef, useState } from "react";
 import { askQuestion, ApiError, getHealth } from "./api";
 import { Message as MessageView } from "./components/Message";
-import type { HealthResponse, Message, Platform } from "./types";
+import type { HealthResponse, Message, Platform, RepoPlatform, RepoState } from "./types";
+
+const REPO_PLATFORMS: RepoPlatform[] = ["ios", "android", "web"];
+const LABELS: Record<RepoPlatform, string> = { ios: "iOS", android: "Android", web: "Web" };
+const ALL_LABEL = "iOS + Android + Web";
+
+function repoState(h: HealthResponse | null, p: RepoPlatform): RepoState | undefined {
+  return h?.repos[p];
+}
 
 const MAX_CHARS = 2000;
 
@@ -10,7 +18,7 @@ const EXAMPLES = [
   "Explain the complete login flow",
   "Where are error responses handled?",
   "How does the app store tokens?",
-  "Compare how iOS and Android handle login errors",
+  "Compare how iOS, Android and Web handle login errors",
 ];
 
 export default function App() {
@@ -20,7 +28,7 @@ export default function App() {
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [healthError, setHealthError] = useState<string | null>(null);
   const [sessionId, setSessionId] = useState<string | null>(null);
-  const [platform, setPlatform] = useState<Platform>("both");
+  const [platform, setPlatform] = useState<Platform>("all");
   const nextId = useRef(1);
   const endRef = useRef<HTMLDivElement>(null);
 
@@ -28,10 +36,9 @@ export default function App() {
     getHealth()
       .then((h) => {
         setHealth(h);
-        // Default to whatever is configured: both, or the single platform available.
-        const iosOk = h.repos.ios.valid;
-        const androidOk = h.repos.android.valid;
-        setPlatform(iosOk && androidOk ? "both" : androidOk ? "android" : "ios");
+        // Default to all repos when several are configured, or the single platform available.
+        const ok = REPO_PLATFORMS.filter((p) => h.repos[p]?.valid);
+        setPlatform(ok.length === 1 ? ok[0] : "all");
         setHealthError(null);
       })
       .catch((e: ApiError) => setHealthError(e.message));
@@ -80,18 +87,16 @@ export default function App() {
     setSessionId(null);
   }
 
-  const iosOk = health?.repos.ios.valid ?? false;
-  const androidOk = health?.repos.android.valid ?? false;
-  const platformReady = platform === "ios" ? iosOk : platform === "android" ? androidOk : iosOk || androidOk;
-  const repoReady = platformReady;
+  const validPlatforms = REPO_PLATFORMS.filter((p) => repoState(health, p)?.valid);
+  const repoReady = platform === "all" ? validPlatforms.length > 0 : validPlatforms.includes(platform);
   const repoName =
-    platform === "both"
-      ? [iosOk && `iOS: ${health?.repos.ios.name}`, androidOk && `Android: ${health?.repos.android.name}`].filter(Boolean).join(" · ")
-      : platform === "ios"
-        ? health?.repos.ios.name
-        : health?.repos.android.name;
+    platform === "all"
+      ? validPlatforms.map((p) => `${LABELS[p]}: ${repoState(health, p)?.name}`).join(" · ")
+      : repoState(health, platform)?.name;
   const selectedError =
-    platform === "android" ? health?.repos.android.error : platform === "ios" ? health?.repos.ios.error : health?.repos.ios.error ?? health?.repos.android.error;
+    platform === "all"
+      ? REPO_PLATFORMS.map((p) => repoState(health, p)?.error).find(Boolean)
+      : repoState(health, platform)?.error;
 
   return (
     <div className="app">
@@ -99,7 +104,7 @@ export default function App() {
         <div className="title">
           <span className="logo" aria-hidden>{"</>"}</span>
           <div>
-            <h1>iOS + Android Code Agent</h1>
+            <h1>iOS + Android + Web Code Agent</h1>
             <p className="sub">
               {repoReady ? `Repo: ${repoName}` : "Repository not ready"}
             </p>
@@ -107,7 +112,7 @@ export default function App() {
         </div>
         <div className="top-actions">
           <div className="platforms" role="group" aria-label="Platform">
-            {(["both", "ios", "android"] as Platform[]).map((p) => (
+            {(["all", ...REPO_PLATFORMS] as Platform[]).map((p) => (
               <button
                 key={p}
                 type="button"
@@ -116,7 +121,7 @@ export default function App() {
                 onClick={() => choosePlatform(p)}
                 disabled={busy}
               >
-                {p === "both" ? "iOS + Android" : p === "ios" ? "iOS" : "Android"}
+                {p === "all" ? ALL_LABEL : LABELS[p]}
               </button>
             ))}
           </div>
@@ -132,7 +137,7 @@ export default function App() {
       {(healthError || (health && !repoReady)) && (
         <div className="banner" role="alert">
           {healthError ?? selectedError?.message ?? "The repository is not configured."}
-          {" "}Set <code>IOS_PROJECT_PATH</code> / <code>ANDROID_PROJECT_PATH</code> in <code>.env</code> and restart the backend.
+          {" "}Set <code>IOS_PROJECT_PATH</code> / <code>ANDROID_PROJECT_PATH</code> / <code>WEB_PROJECT_PATH</code> in <code>.env</code> and restart the backend.
         </div>
       )}
 

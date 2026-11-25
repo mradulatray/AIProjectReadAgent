@@ -1,4 +1,4 @@
-"""Validation and path guards for the configured iOS and Android repositories.
+"""Validation and path guards for the configured iOS, Android and Web repositories.
 
 The repositories are treated as read-only. Every path that reaches the file
 system goes through `resolve_inside_repo`, which rejects anything that would
@@ -12,9 +12,17 @@ from typing import List, Optional
 
 from .config import PROJECT_ROOT, SECRET_FILE_GLOBS, Settings
 
-PLATFORMS = ("ios", "android")
+PLATFORMS = ("ios", "android", "web")
+# Combined modes: every configured repo. "both" is the older name, kept for existing clients.
+ALL_MODES = ("all", "both")
+PLATFORM_NAMES = {"ios": "iOS", "android": "Android", "web": "Web"}
 ANDROID_ROOT_MARKERS = (
     "settings.gradle", "settings.gradle.kts", "build.gradle", "build.gradle.kts", "gradlew",
+)
+WEB_ROOT_MARKERS = (
+    "package.json", "angular.json", "tsconfig.json", "index.html",
+    "vite.config.ts", "vite.config.js", "next.config.js", "next.config.mjs", "next.config.ts",
+    "nuxt.config.ts", "nuxt.config.js", "webpack.config.js", "svelte.config.js",
 )
 
 
@@ -47,12 +55,14 @@ def _platform_settings(settings: Settings, platform: str) -> tuple:
         return settings.ios_project_path, settings.ios_project_name, "IOS_PROJECT_PATH"
     if platform == "android":
         return settings.android_project_path, settings.android_project_name, "ANDROID_PROJECT_PATH"
+    if platform == "web":
+        return settings.web_project_path, settings.web_project_name, "WEB_PROJECT_PATH"
     raise RepoError("bad_platform", f"Unknown platform '{platform}'.")
 
 
 def validate_repo(settings: Settings, platform: str = "ios") -> RepoInfo:
     raw, expected_name, env_var = _platform_settings(settings, platform)
-    label = "iOS" if platform == "ios" else "Android"
+    label = PLATFORM_NAMES[platform]
     raw = raw.strip()
     if not raw:
         raise RepoError("not_configured", f"{env_var} is not set in .env.")
@@ -83,12 +93,19 @@ def validate_repo(settings: Settings, platform: str = "ios") -> RepoInfo:
                 "not_ios_project",
                 "No Xcode project, workspace, Package.swift, Podfile or Swift files found at the top levels.",
             )
-    else:
+    elif platform == "android":
         markers = _detect_android_markers(root)
         if not markers:
             raise RepoError(
                 "not_android_project",
                 "No Gradle build files (settings.gradle, build.gradle, gradlew) found at the top levels.",
+            )
+    else:
+        markers = _detect_web_markers(root)
+        if not markers:
+            raise RepoError(
+                "not_web_project",
+                "No web project files (package.json, angular.json, tsconfig.json, index.html) found at the top levels.",
             )
 
     name = root.name
@@ -107,10 +124,10 @@ def validate_repo(settings: Settings, platform: str = "ios") -> RepoInfo:
 
 
 def resolve_repos(settings: Settings, platform: str) -> List[RepoInfo]:
-    """Repos to search for a question. 'both' uses every configured and valid repo."""
+    """Repos to search for a question. 'all' (or 'both') uses every configured and valid repo."""
     if platform in PLATFORMS:
         return [validate_repo(settings, platform)]
-    if platform != "both":
+    if platform not in ALL_MODES:
         raise RepoError("bad_platform", f"Unknown platform '{platform}'.")
 
     repos: List[RepoInfo] = []
@@ -118,7 +135,7 @@ def resolve_repos(settings: Settings, platform: str) -> List[RepoInfo]:
     for plat in PLATFORMS:
         raw, _, _ = _platform_settings(settings, plat)
         if not raw.strip():
-            continue  # not configured: skip silently in 'both' mode
+            continue  # not configured: skip silently in 'all' mode
         try:
             repos.append(validate_repo(settings, plat))
         except RepoError as exc:
@@ -126,10 +143,29 @@ def resolve_repos(settings: Settings, platform: str) -> List[RepoInfo]:
     if first_error is not None:
         raise first_error  # a configured repo is broken: say so rather than silently ignore it
     if not repos:
-        raise RepoError("not_configured", "Neither IOS_PROJECT_PATH nor ANDROID_PROJECT_PATH is set in .env.")
-    if len(repos) == 2 and (_is_within(repos[0].root, repos[1].root) or _is_within(repos[1].root, repos[0].root)):
-        raise RepoError("overlap", "The iOS and Android repos must be separate folders.")
+        raise RepoError(
+            "not_configured", "None of IOS_PROJECT_PATH, ANDROID_PROJECT_PATH or WEB_PROJECT_PATH is set in .env."
+        )
+    for i, a in enumerate(repos):
+        for b in repos[i + 1:]:
+            if _is_within(a.root, b.root) or _is_within(b.root, a.root):
+                raise RepoError(
+                    "overlap", f"The {PLATFORM_NAMES[a.platform]} and {PLATFORM_NAMES[b.platform]} repos must be separate folders."
+                )
     return repos
+
+
+def _detect_web_markers(root: Path) -> List[str]:
+    found: List[str] = []
+    # Top level, plus one level down for monorepos (for example apps/web/package.json).
+    for entry in root.iterdir():
+        if entry.name in WEB_ROOT_MARKERS and entry.is_file():
+            found.append(entry.name)
+        elif entry.is_dir() and entry.name not in (".git", "node_modules", "dist", "build", ".next"):
+            for child in entry.iterdir():
+                if child.name in ("package.json", "angular.json") and child.is_file():
+                    found.append(f"{entry.name}/{child.name}")
+    return found
 
 
 def _detect_android_markers(root: Path) -> List[str]:

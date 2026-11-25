@@ -24,6 +24,15 @@ DEFAULT_EXCLUDED_DIRS = [
     ".gradle",
     "keystore",
     "captures",
+    # Web
+    "dist",
+    ".next",
+    ".nuxt",
+    ".angular",
+    ".svelte-kit",
+    ".turbo",
+    ".cache",
+    "coverage",
 ]
 
 # Directories whose contents may hold credentials. Claude is denied Read access to them.
@@ -52,6 +61,9 @@ SECRET_FILE_GLOBS = [
     "local.properties",
     "*.apks",
     "*.aab",
+    # Web
+    ".npmrc",
+    ".yarnrc.yml",
 ]
 
 
@@ -69,6 +81,9 @@ class Settings(BaseSettings):
     # Absolute path to the Android repository. Optional; enables Android questions.
     android_project_path: str = ""
     android_project_name: str = ""
+    # Absolute path to the Web repository. Optional; enables Web questions.
+    web_project_path: str = ""
+    web_project_name: str = ""
     # Extra directory names to exclude, comma separated.
     extra_excluded_dirs: str = ""
 

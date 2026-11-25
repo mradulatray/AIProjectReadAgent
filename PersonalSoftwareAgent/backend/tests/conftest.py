@@ -47,3 +47,6 @@ def client(monkeypatch):
 
     monkeypatch.setattr(main, "settings", make_settings())
     return TestClient(main.app)
+WEB_TEMPLATE = Path(__file__).parent / "fixtures" / "SampleWeb"
+SESSION_WEB = _TMP_ROOT / "SampleWeb"
+shutil.copytree(WEB_TEMPLATE, SESSION_WEB)

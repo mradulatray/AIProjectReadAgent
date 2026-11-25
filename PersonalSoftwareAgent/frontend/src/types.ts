@@ -1,4 +1,5 @@
-export type Platform = "ios" | "android" | "both";
+export type RepoPlatform = "ios" | "android" | "web";
+export type Platform = RepoPlatform | "all";
 
 export interface RepoState {
   configured: boolean;
@@ -10,7 +11,7 @@ export interface RepoState {
 
 export interface Citation {
   path: string;
-  platform?: "ios" | "android";
+  platform?: RepoPlatform;
   start_line: number;
   end_line: number;
   terms: string[];
@@ -29,7 +30,7 @@ export interface ChatResponse {
 export interface HealthResponse {
   status: "ok" | "degraded";
   repo: RepoState;
-  repos: { ios: RepoState; android: RepoState };
+  repos: { ios: RepoState; android: RepoState; web?: RepoState };
   search: { engine: string; available: boolean; version: string | null };
   answer_provider: string;
 }

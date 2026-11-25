@@ -11,7 +11,7 @@ from pydantic import BaseModel, Field, field_validator
 
 from .claude_agent import ClaudeError, ask_claude
 from .config import Settings, get_settings
-from .repo import PLATFORMS, RepoError, resolve_repos, validate_repo
+from .repo import PLATFORMS, RepoError, _platform_settings, resolve_repos, validate_repo
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
 logger = logging.getLogger("agent")
@@ -21,7 +21,7 @@ SESSION_ID = re.compile(r"^[0-9a-fA-F-]{36}$")
 
 settings: Settings = get_settings()
 
-app = FastAPI(title="Personal iOS + Android Code Agent", version="0.3.0")
+app = FastAPI(title="Personal iOS + Android + Web Code Agent", version="0.4.0")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origin_list,
@@ -34,8 +34,8 @@ class ChatRequest(BaseModel):
     question: str = Field(min_length=1, max_length=2000)
     # Returned by the previous answer; lets Claude continue the same conversation.
     session_id: Optional[str] = None
-    # Which codebase to read. "both" uses every configured repo.
-    platform: Literal["ios", "android", "both"] = "both"
+    # Which codebase to read. "all" uses every configured repo; "both" is the older name for it.
+    platform: Literal["ios", "android", "web", "all", "both"] = "all"
 
     @field_validator("question")
     @classmethod
@@ -67,7 +67,7 @@ def _claude_version() -> Optional[str]:
 
 
 def _one_repo_status(platform: str) -> dict:
-    raw = settings.ios_project_path if platform == "ios" else settings.android_project_path
+    raw = _platform_settings(settings, platform)[0]
     try:
         repo = validate_repo(settings, platform)
         return {"configured": True, "valid": True, "name": repo.name, "markers": repo.markers, "error": None}
