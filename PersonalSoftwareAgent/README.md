@@ -1,4 +1,4 @@
-# Personal iOS + Android + Web Code Agent
+# Personal iOS + Android + Web + M Site Code Agent
 
 A local web app that answers questions about an existing iOS repository. Each question is answered by Claude through the Claude Code CLI, with read-only access to the repo. Answers are written explanations with file and line references. This project is kept separate from the repo.
 
@@ -51,15 +51,15 @@ PersonalSoftwareAgent/
 └── runtime/                logs and pid files (git-ignored)
 ```
 
-## iOS, Android and Web
+## iOS, Android, Web and M Site
 
-Set `IOS_PROJECT_PATH`, `ANDROID_PROJECT_PATH` and/or `WEB_PROJECT_PATH` in `.env`. The chat page has an **iOS + Android + Web / iOS / Android / Web** switch:
-- **iOS + Android + Web** reads every configured repo, so you can ask comparison questions. Citations are tagged `ios/`, `android/` or `web/`.
-- Switching platform starts a new conversation.
+Set `IOS_PROJECT_PATH`, `ANDROID_PROJECT_PATH`, `WEB_PROJECT_PATH` and/or `MSITE_PROJECT_PATH` in `.env`. The chat page has **iOS / Android / Web / M Site** buttons:
+- Select one or more. Only the selected repos are read; select several to ask comparison questions. At least one stays selected. Citations are tagged `ios/`, `android/`, `web/` or `msite/`.
+- Changing the selection starts a new conversation.
 - Android secrets are blocked like iOS ones: `*.keystore`, `*.jks`, `keystore/`, `keystore.properties`, `local.properties`, `google-services.json`, `*.apks`, `*.aab`.
 - Web secrets are blocked too: `.env*`, `.npmrc`, `.yarnrc.yml`. Build output (`dist`, `.next`, `.nuxt`, `.angular`, `coverage`, …) and `node_modules` are never cited.
-- A web repo must have `package.json`, `angular.json`, `tsconfig.json`, `index.html` or a bundler config at the top level (or `package.json` one level down).
-- Android and Web paths are optional. The agent works with whichever platforms are set.
+- A Web or M Site repo must have `package.json`, `angular.json`, `tsconfig.json`, `index.html` or a bundler config at the top level (or `package.json` one level down).
+- Android, Web and M Site paths are optional, and each must be a separate folder. The agent works with whichever platforms are set.
 
 ## Requirements
 
@@ -133,7 +133,7 @@ The project's `CLAUDE.md` is loaded, so Claude also follows the repo's own archi
 ## API
 
 - `GET /api/health`: repo state, Claude CLI version.
-- `POST /api/chat` with `{"question": "...", "session_id": "<optional, from the previous answer>"}`. It returns `answer` (Markdown), `citations`, `verified` (true when at least one citation was checked) and `session_id`.
+- `POST /api/chat` with `{"question": "...", "platforms": ["ios", "android"], "session_id": "<optional, from the previous answer>"}`. It returns `answer` (Markdown), `citations`, `verified` (true when at least one citation was checked) and `session_id`.
 
 Errors use `{"error": {"code": "...", "message": "..."}}`. Codes:
 - `repo_unavailable` (503)

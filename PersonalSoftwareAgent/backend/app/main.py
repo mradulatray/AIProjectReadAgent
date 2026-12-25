@@ -2,7 +2,7 @@ import logging
 import re
 import subprocess
 from functools import lru_cache
-from typing import Literal, Optional
+from typing import List, Literal, Optional
 
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
@@ -21,7 +21,7 @@ SESSION_ID = re.compile(r"^[0-9a-fA-F-]{36}$")
 
 settings: Settings = get_settings()
 
-app = FastAPI(title="Personal iOS + Android + Web Code Agent", version="0.4.0")
+app = FastAPI(title="Personal iOS + Android + Web + M Site Code Agent", version="0.4.0")
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origin_list,
@@ -35,7 +35,9 @@ class ChatRequest(BaseModel):
     # Returned by the previous answer; lets Claude continue the same conversation.
     session_id: Optional[str] = None
     # Which codebase to read. "all" uses every configured repo; "both" is the older name for it.
-    platform: Literal["ios", "android", "web", "all", "both"] = "all"
+    platform: Literal["ios", "android", "web", "msite", "all", "both"] = "all"
+    # The selected platforms: only these repos are read. Takes precedence over `platform`.
+    platforms: Optional[List[Literal["ios", "android", "web", "msite"]]] = Field(default=None, min_length=1)
 
     @field_validator("question")
     @classmethod
@@ -100,7 +102,7 @@ def health():
 @app.post("/api/chat")
 def chat(body: ChatRequest):
     try:
-        repos = resolve_repos(settings, body.platform)
+        repos = resolve_repos(settings, body.platforms or body.platform)
     except RepoError as exc:
         return error_response(503, "repo_unavailable", exc.message)
 

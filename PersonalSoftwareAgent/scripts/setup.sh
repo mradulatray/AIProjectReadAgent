@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # One-time setup on a new Mac: checks requirements, installs dependencies,
-# and asks for the iOS / Android / Web repo paths, then writes them to .env.
+# and asks for the iOS / Android / Web / M Site repo paths, then writes them to .env.
 # Safe to re-run at any time to change paths: press Enter to keep a value.
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -109,7 +109,7 @@ EOF
 }
 
 configured=0
-for entry in "ios:iOS:IOS_PROJECT_PATH" "android:Android:ANDROID_PROJECT_PATH" "web:Web:WEB_PROJECT_PATH"; do
+for entry in "ios:iOS:IOS_PROJECT_PATH" "android:Android:ANDROID_PROJECT_PATH" "web:Web:WEB_PROJECT_PATH" "msite:M Site:MSITE_PROJECT_PATH"; do
   IFS=: read -r platform label key <<<"$entry"
   current="$(get_env "$key")"
   echo

@@ -1,4 +1,4 @@
-"""Validation and path guards for the configured iOS, Android and Web repositories.
+"""Validation and path guards for the configured iOS, Android, Web and M Site repositories.
 
 The repositories are treated as read-only. Every path that reaches the file
 system goes through `resolve_inside_repo`, which rejects anything that would
@@ -8,14 +8,14 @@ escape the repository root or point at an excluded or secret file.
 import fnmatch
 from dataclasses import dataclass
 from pathlib import Path
-from typing import List, Optional
+from typing import List, Optional, Sequence, Union
 
 from .config import PROJECT_ROOT, SECRET_FILE_GLOBS, Settings
 
-PLATFORMS = ("ios", "android", "web")
+PLATFORMS = ("ios", "android", "web", "msite")
 # Combined modes: every configured repo. "both" is the older name, kept for existing clients.
 ALL_MODES = ("all", "both")
-PLATFORM_NAMES = {"ios": "iOS", "android": "Android", "web": "Web"}
+PLATFORM_NAMES = {"ios": "iOS", "android": "Android", "web": "Web", "msite": "M Site"}
 ANDROID_ROOT_MARKERS = (
     "settings.gradle", "settings.gradle.kts", "build.gradle", "build.gradle.kts", "gradlew",
 )
@@ -57,6 +57,8 @@ def _platform_settings(settings: Settings, platform: str) -> tuple:
         return settings.android_project_path, settings.android_project_name, "ANDROID_PROJECT_PATH"
     if platform == "web":
         return settings.web_project_path, settings.web_project_name, "WEB_PROJECT_PATH"
+    if platform == "msite":
+        return settings.msite_project_path, settings.msite_project_name, "MSITE_PROJECT_PATH"
     raise RepoError("bad_platform", f"Unknown platform '{platform}'.")
 
 
@@ -100,11 +102,11 @@ def validate_repo(settings: Settings, platform: str = "ios") -> RepoInfo:
                 "not_android_project",
                 "No Gradle build files (settings.gradle, build.gradle, gradlew) found at the top levels.",
             )
-    else:
+    else:  # web and msite are both web projects
         markers = _detect_web_markers(root)
         if not markers:
             raise RepoError(
-                "not_web_project",
+                f"not_{platform}_project",
                 "No web project files (package.json, angular.json, tsconfig.json, index.html) found at the top levels.",
             )
 
@@ -123,8 +125,18 @@ def validate_repo(settings: Settings, platform: str = "ios") -> RepoInfo:
     return RepoInfo(root=root, name=name, markers=markers, platform=platform)
 
 
-def resolve_repos(settings: Settings, platform: str) -> List[RepoInfo]:
-    """Repos to search for a question. 'all' (or 'both') uses every configured and valid repo."""
+def resolve_repos(settings: Settings, platform: Union[str, Sequence[str]]) -> List[RepoInfo]:
+    """Repos to search for a question.
+
+    A platform name, or a list of them, uses exactly those repos and fails if one is
+    not usable. 'all' (or 'both') uses every configured repo.
+    """
+    if not isinstance(platform, str):
+        unknown = [p for p in platform if p not in PLATFORMS]
+        if unknown or not platform:
+            raise RepoError("bad_platform", f"Unknown platforms {unknown}." if unknown else "Select at least one platform.")
+        # PLATFORMS order, without duplicates, whatever order they were selected in.
+        return _require_separate([validate_repo(settings, p) for p in PLATFORMS if p in platform])
     if platform in PLATFORMS:
         return [validate_repo(settings, platform)]
     if platform not in ALL_MODES:
@@ -144,8 +156,12 @@ def resolve_repos(settings: Settings, platform: str) -> List[RepoInfo]:
         raise first_error  # a configured repo is broken: say so rather than silently ignore it
     if not repos:
         raise RepoError(
-            "not_configured", "None of IOS_PROJECT_PATH, ANDROID_PROJECT_PATH or WEB_PROJECT_PATH is set in .env."
+            "not_configured", "None of IOS_PROJECT_PATH, ANDROID_PROJECT_PATH, WEB_PROJECT_PATH or MSITE_PROJECT_PATH is set in .env."
         )
+    return _require_separate(repos)
+
+
+def _require_separate(repos: List[RepoInfo]) -> List[RepoInfo]:
     for i, a in enumerate(repos):
         for b in repos[i + 1:]:
             if _is_within(a.root, b.root) or _is_within(b.root, a.root):

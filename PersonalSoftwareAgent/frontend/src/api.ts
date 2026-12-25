@@ -1,4 +1,4 @@
-import type { ChatResponse, HealthResponse, Platform } from "./types";
+import type { ChatResponse, HealthResponse, RepoPlatform } from "./types";
 
 export class ApiError extends Error {
   constructor(message: string, public code: string) {
@@ -26,8 +26,8 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
 
 export const getHealth = () => request<HealthResponse>("/api/health");
 
-export const askQuestion = (question: string, sessionId: string | null, platform: Platform) =>
+export const askQuestion = (question: string, sessionId: string | null, platforms: RepoPlatform[]) =>
   request<ChatResponse>("/api/chat", {
     method: "POST",
-    body: JSON.stringify({ question, session_id: sessionId, platform }),
+    body: JSON.stringify({ question, session_id: sessionId, platforms }),
   });

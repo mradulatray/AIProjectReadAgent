@@ -84,6 +84,9 @@ class Settings(BaseSettings):
     # Absolute path to the Web repository. Optional; enables Web questions.
     web_project_path: str = ""
     web_project_name: str = ""
+    # Absolute path to the M Site (mobile web) repository. Optional; enables M Site questions.
+    msite_project_path: str = ""
+    msite_project_name: str = ""
     # Extra directory names to exclude, comma separated.
     extra_excluded_dirs: str = ""
 

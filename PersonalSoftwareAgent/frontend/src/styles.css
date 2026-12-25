@@ -441,3 +441,7 @@ textarea {
 
 .platforms { display: inline-flex; gap: 4px; margin-right: 8px; }
 .platforms .ghost.active { background: var(--accent, #2563eb); color: #fff; border-color: transparent; }
+
+/* Wrap the header in narrow windows instead of squashing it. */
+.topbar, .top-actions, .platforms { flex-wrap: wrap; }
+.top-actions .ghost { white-space: nowrap; }

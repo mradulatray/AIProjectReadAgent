@@ -1,5 +1,4 @@
-export type RepoPlatform = "ios" | "android" | "web";
-export type Platform = RepoPlatform | "all";
+export type RepoPlatform = "ios" | "android" | "web" | "msite";
 
 export interface RepoState {
   configured: boolean;
@@ -30,7 +29,7 @@ export interface ChatResponse {
 export interface HealthResponse {
   status: "ok" | "degraded";
   repo: RepoState;
-  repos: { ios: RepoState; android: RepoState; web?: RepoState };
+  repos: { ios: RepoState; android: RepoState; web?: RepoState; msite?: RepoState };
   search: { engine: string; available: boolean; version: string | null };
   answer_provider: string;
 }

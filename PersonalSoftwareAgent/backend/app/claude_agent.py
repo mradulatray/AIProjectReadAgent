@@ -1,4 +1,4 @@
-"""Answers questions by running the local Claude Code CLI against the iOS, Android and Web repos.
+"""Answers questions by running the local Claude Code CLI against the iOS, Android, Web and M Site repos.
 
 Claude gets only the Read, Grep and Glob tools, so it can explore the code but
 cannot edit files, run commands or reach the network. It runs under the Claude
@@ -20,8 +20,13 @@ logger = logging.getLogger("agent")
 
 READ_ONLY_TOOLS = "Read,Grep,Glob"
 
-PLATFORM_LABELS = {"ios": "iOS (Swift)", "android": "Android (Kotlin/Java)", "web": "Web (JavaScript/TypeScript)"}
-CITE_EXAMPLES = {"ios": "File.swift", "android": "File.kt", "web": "file.ts"}
+PLATFORM_LABELS = {
+    "ios": "iOS (Swift)",
+    "android": "Android (Kotlin/Java)",
+    "web": "Web (JavaScript/TypeScript)",
+    "msite": "M Site (mobile website, JavaScript/TypeScript)",
+}
+CITE_EXAMPLES = {"ios": "File.swift", "android": "File.kt", "web": "file.ts", "msite": "file.ts"}
 
 COMMON_PROMPT = """You have read-only access: you can read and search files, but you cannot edit files or run commands. Never claim to have changed anything.
 Explore the code before answering. Base every statement on code you actually read; if you could not find something, say so instead of guessing.
@@ -181,7 +186,7 @@ def _locate(path: str, repos: List[RepoInfo], settings: Settings):
         if path.startswith(prefix):
             rel = path[len(prefix):]
             return (repo, rel) if resolve_inside_repo(repo, rel, settings) else None
-    if len(repos) > 1:  # `ios/...`, `android/...` or `web/...`
+    if len(repos) > 1:  # `ios/...`, `android/...`, `web/...` or `msite/...`
         for repo in repos:
             prefix = repo.platform + "/"
             if path.startswith(prefix):

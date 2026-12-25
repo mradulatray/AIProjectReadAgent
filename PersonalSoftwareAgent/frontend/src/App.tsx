@@ -1,11 +1,11 @@
 import { FormEvent, useEffect, useRef, useState } from "react";
 import { askQuestion, ApiError, getHealth } from "./api";
 import { Message as MessageView } from "./components/Message";
-import type { HealthResponse, Message, Platform, RepoPlatform, RepoState } from "./types";
+import type { HealthResponse, Message, RepoPlatform, RepoState } from "./types";
 
-const REPO_PLATFORMS: RepoPlatform[] = ["ios", "android", "web"];
-const LABELS: Record<RepoPlatform, string> = { ios: "iOS", android: "Android", web: "Web" };
-const ALL_LABEL = "iOS + Android + Web";
+const REPO_PLATFORMS: RepoPlatform[] = ["ios", "android", "web", "msite"];
+const LABELS: Record<RepoPlatform, string> = { ios: "iOS", android: "Android", web: "Web", msite: "M Site" };
+const TITLE = "iOS + Android + Web + M Site Code Agent";
 
 function repoState(h: HealthResponse | null, p: RepoPlatform): RepoState | undefined {
   return h?.repos[p];
@@ -18,7 +18,6 @@ const EXAMPLES = [
   "Explain the complete login flow",
   "Where are error responses handled?",
   "How does the app store tokens?",
-  "Compare how iOS, Android and Web handle login errors",
 ];
 
 export default function App() {
@@ -28,7 +27,7 @@ export default function App() {
   const [health, setHealth] = useState<HealthResponse | null>(null);
   const [healthError, setHealthError] = useState<string | null>(null);
   const [sessionId, setSessionId] = useState<string | null>(null);
-  const [platform, setPlatform] = useState<Platform>("all");
+  const [selected, setSelected] = useState<RepoPlatform[]>(["ios"]);
   const nextId = useRef(1);
   const endRef = useRef<HTMLDivElement>(null);
 
@@ -36,9 +35,9 @@ export default function App() {
     getHealth()
       .then((h) => {
         setHealth(h);
-        // Default to all repos when several are configured, or the single platform available.
+        // Start with every platform that is ready to use.
         const ok = REPO_PLATFORMS.filter((p) => h.repos[p]?.valid);
-        setPlatform(ok.length === 1 ? ok[0] : "all");
+        if (ok.length > 0) setSelected(ok);
         setHealthError(null);
       })
       .catch((e: ApiError) => setHealthError(e.message));
@@ -56,7 +55,7 @@ export default function App() {
     setInput("");
     setBusy(true);
     try {
-      const response = await askQuestion(q, sessionId, platform);
+      const response = await askQuestion(q, sessionId, selected);
       if (response.session_id) setSessionId(response.session_id);
       setMessages((m) => [...m, { id: nextId.current++, role: "agent", text: response.answer, response }]);
     } catch (e) {
@@ -79,24 +78,25 @@ export default function App() {
     setSessionId(null);
   }
 
-  function choosePlatform(p: Platform) {
-    if (busy || p === platform) return;
-    // A conversation belongs to one set of repos, so switching starts a new one.
-    setPlatform(p);
+  function togglePlatform(p: RepoPlatform) {
+    if (busy) return;
+    const next = REPO_PLATFORMS.filter((x) => (x === p ? !selected.includes(x) : selected.includes(x)));
+    if (next.length === 0) return; // at least one platform stays selected
+    // A conversation belongs to one set of repos, so changing the selection starts a new one.
+    setSelected(next);
     setMessages([]);
     setSessionId(null);
   }
 
-  const validPlatforms = REPO_PLATFORMS.filter((p) => repoState(health, p)?.valid);
-  const repoReady = platform === "all" ? validPlatforms.length > 0 : validPlatforms.includes(platform);
-  const repoName =
-    platform === "all"
-      ? validPlatforms.map((p) => `${LABELS[p]}: ${repoState(health, p)?.name}`).join(" · ")
-      : repoState(health, platform)?.name;
-  const selectedError =
-    platform === "all"
-      ? REPO_PLATFORMS.map((p) => repoState(health, p)?.error).find(Boolean)
-      : repoState(health, platform)?.error;
+  const notReady = selected.filter((p) => !repoState(health, p)?.valid);
+  const repoReady = notReady.length === 0;
+  const repoName = selected.map((p) => `${LABELS[p]}: ${repoState(health, p)?.name}`).join(" · ");
+  const selectedError = notReady.map((p) => repoState(health, p)?.error).find(Boolean);
+  const names = selected.map((p) => LABELS[p]);
+  const examples =
+    names.length > 1
+      ? [...EXAMPLES, `Compare how ${names.slice(0, -1).join(", ")} and ${names[names.length - 1]} handle login errors`]
+      : EXAMPLES;
 
   return (
     <div className="app">
@@ -104,24 +104,24 @@ export default function App() {
         <div className="title">
           <span className="logo" aria-hidden>{"</>"}</span>
           <div>
-            <h1>iOS + Android + Web Code Agent</h1>
+            <h1>{TITLE}</h1>
             <p className="sub">
               {repoReady ? `Repo: ${repoName}` : "Repository not ready"}
             </p>
           </div>
         </div>
         <div className="top-actions">
-          <div className="platforms" role="group" aria-label="Platform">
-            {(["all", ...REPO_PLATFORMS] as Platform[]).map((p) => (
+          <div className="platforms" role="group" aria-label="Platforms to search (select one or more)">
+            {REPO_PLATFORMS.map((p) => (
               <button
                 key={p}
                 type="button"
-                className={`ghost ${platform === p ? "active" : ""}`}
-                aria-pressed={platform === p}
-                onClick={() => choosePlatform(p)}
+                className={`ghost ${selected.includes(p) ? "active" : ""}`}
+                aria-pressed={selected.includes(p)}
+                onClick={() => togglePlatform(p)}
                 disabled={busy}
               >
-                {p === "all" ? ALL_LABEL : LABELS[p]}
+                {selected.includes(p) ? "✓ " : ""}{LABELS[p]}
               </button>
             ))}
           </div>
@@ -137,7 +137,7 @@ export default function App() {
       {(healthError || (health && !repoReady)) && (
         <div className="banner" role="alert">
           {healthError ?? selectedError?.message ?? "The repository is not configured."}
-          {" "}Set <code>IOS_PROJECT_PATH</code> / <code>ANDROID_PROJECT_PATH</code> / <code>WEB_PROJECT_PATH</code> in <code>.env</code> and restart the backend.
+          {" "}Set <code>IOS_PROJECT_PATH</code> / <code>ANDROID_PROJECT_PATH</code> / <code>WEB_PROJECT_PATH</code> / <code>MSITE_PROJECT_PATH</code> in <code>.env</code> and restart the backend.
         </div>
       )}
 
@@ -147,7 +147,7 @@ export default function App() {
             <h2>Ask about the codebase</h2>
             <p>Claude reads the code (read-only) and explains it with file and line references.</p>
             <div className="examples">
-              {EXAMPLES.map((ex) => (
+              {examples.map((ex) => (
                 <button key={ex} type="button" className="example" onClick={() => void send(ex)} disabled={!repoReady || busy}>
                   {ex}
                 </button>
