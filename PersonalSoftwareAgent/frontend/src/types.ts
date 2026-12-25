@@ -1,4 +1,5 @@
 export type RepoPlatform = "ios" | "android" | "web" | "msite";
+export type Mode = "fast" | "detailed";
 
 export interface RepoState {
   configured: boolean;
@@ -24,6 +25,8 @@ export interface ChatResponse {
   citations: Citation[];
   terms: string[];
   session_id?: string | null;
+  cost_usd?: number | null;
+  mode?: Mode;
 }
 
 export interface HealthResponse {
@@ -34,12 +37,38 @@ export interface HealthResponse {
   answer_provider: string;
 }
 
+export interface TaskField {
+  name: string;
+  label: string;
+  placeholder: string;
+  required: boolean;
+  multiline: boolean;
+  kind: "text" | "ref";
+}
+
+export interface Task {
+  id: string;
+  title: string;
+  description: string;
+  fields: TaskField[];
+  single_platform: boolean;
+}
+
+export interface TaskRun {
+  id: string;
+  title: string;
+  inputs: Record<string, string>;
+}
+
 export interface Message {
   id: number;
   role: "user" | "agent";
   text: string;
   response?: ChatResponse;
   error?: string;
+  seconds?: number;
+  // Set on the answer of a tool, so it can be run again and compared.
+  task?: TaskRun;
 }
 
 export interface Conversation {
@@ -49,4 +78,5 @@ export interface Conversation {
   sessionId: string | null;
   updatedAt: number;
   messages: Message[];
+  pinned?: boolean;
 }

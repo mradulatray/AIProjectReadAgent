@@ -94,7 +94,11 @@ class Settings(BaseSettings):
     claude_bin: str = "claude"
     # Empty uses the CLI's default model.
     claude_model: str = ""
+    # Model for the "Fast" switch. "Detailed" uses claude_model.
+    claude_fast_model: str = "sonnet"
     claude_timeout_seconds: int = 300
+    # The tools read much more code than a single question.
+    task_timeout_seconds: int = 900
     # Below this self-rated confidence (0-100) the agent asks clarifying questions before answering.
     confidence_threshold: int = 80
     question_max_chars: int = 2_000

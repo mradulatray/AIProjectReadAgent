@@ -1,9 +1,11 @@
-import ReactMarkdown from "react-markdown";
+import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { Prism as SyntaxHighlighter } from "react-syntax-highlighter";
 import { oneDark, oneLight } from "react-syntax-highlighter/dist/esm/styles/prism";
-import { useEffect, useState } from "react";
-import type { Message as MessageType } from "../types";
+import { ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { ApiError, openFile } from "../api";
+import { copy, download, tableRows, toCsv, toHtml, toTsv } from "../export";
+import type { Citation, Message as MessageType } from "../types";
 
 const darkQuery = window.matchMedia("(prefers-color-scheme: dark)");
 
@@ -17,28 +19,109 @@ function useIsDark(): boolean {
   return dark;
 }
 
-function CopyPath({ path, label }: { path: string; label: string }) {
-  const [copied, setCopied] = useState(false);
+// Shows a short result on the button itself, then restores the label.
+function ActionButton({ label, done, run }: { label: string; done: string; run: () => Promise<unknown> | void }) {
+  const [note, setNote] = useState<string | null>(null);
   return (
     <button
       type="button"
-      className="citation"
-      title="Copy file reference"
-      onClick={() => {
-        navigator.clipboard?.writeText(path).then(() => {
-          setCopied(true);
-          setTimeout(() => setCopied(false), 1200);
-        });
+      className="link"
+      onClick={async () => {
+        try {
+          await run();
+          setNote(done);
+        } catch {
+          setNote("Did not work");
+        }
+        setTimeout(() => setNote(null), 1500);
       }}
     >
-      <code>{label}</code>
-      <span className="copy-hint">{copied ? "copied" : "copy"}</span>
+      {note ?? label}
     </button>
   );
 }
 
-export function Message({ message }: { message: MessageType }) {
+function Table({ children }: { children?: ReactNode }) {
+  const ref = useRef<HTMLTableElement>(null);
+  const rows = () => tableRows(ref.current!);
+  return (
+    <div className="table-block">
+      <div className="table-actions">
+        <ActionButton label="Copy table" done="Copied" run={() => copy(toTsv(rows()), toHtml(rows()))} />
+        <ActionButton label="Download for Excel" done="Downloaded" run={() => download("table.csv", toCsv(rows()), "text/csv;charset=utf-8")} />
+      </div>
+      <div className="table-scroll"><table ref={ref}>{children}</table></div>
+    </div>
+  );
+}
+
+const reference = (c: Citation) => `${c.platform ? c.platform + "/" : ""}${c.path}:${c.start_line}`;
+
+function OpenFile({ citation: c, label, className }: { citation: Citation; label: ReactNode; className: string }) {
+  const [error, setError] = useState<string | null>(null);
+  return (
+    <button
+      type="button"
+      className={className}
+      title={error ?? "Open in editor (Option-click to copy the path)"}
+      onClick={(e) => {
+        if (e.altKey) {
+          void copy(reference(c)).catch(() => undefined);
+          return;
+        }
+        openFile(c.platform ?? "ios", c.path, c.start_line)
+          .then(() => setError(null))
+          .catch((err: ApiError) => setError(err.message));
+      }}
+    >
+      <code>{label}</code>
+      {error && <span className="open-error">{error}</span>}
+    </button>
+  );
+}
+
+function findCitation(text: string, citations: Citation[]): Citation | undefined {
+  const match = /^(.+?):(\d+)(?:-\d+)?$/.exec(text);
+  if (!match) return undefined;
+  const [, path, line] = match;
+  return citations.find((c) => c.start_line === Number(line) && (path === c.path || path === `${c.platform}/${c.path}`));
+}
+
+function details(message: MessageType): string {
+  const r = message.response;
+  return [
+    r?.mode && (r.mode === "fast" ? "Fast" : "Detailed"),
+    message.seconds !== undefined && duration(message.seconds),
+    typeof r?.cost_usd === "number" && `about $${r.cost_usd.toFixed(2)} of Claude usage`,
+  ].filter(Boolean).join(" · ");
+}
+
+export const duration = (s: number) => (s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${s % 60}s`);
+
+export function Message({ message, onRunAgain }: { message: MessageType; onRunAgain?: () => void }) {
   const dark = useIsDark();
+  // Stable between renders, so tables and buttons keep their state while the page updates.
+  const components = useMemo<Components>(() => ({
+    table: ({ children }) => <Table>{children}</Table>,
+    code({ className, children, ...props }) {
+      const match = /language-(\w+)/.exec(className ?? "");
+      const text = String(children).replace(/\n$/, "");
+      if (!match) {
+        const citation = findCitation(text, message.response?.citations ?? []);
+        if (citation) return <OpenFile citation={citation} label={text} className="inline-ref" />;
+        return <code className="inline" {...props}>{children}</code>;
+      }
+      return (
+        <SyntaxHighlighter
+          language={match[1]}
+          style={dark ? oneDark : oneLight}
+          customStyle={{ margin: "0.5rem 0", borderRadius: 8, fontSize: "0.82rem" }}
+        >
+          {text}
+        </SyntaxHighlighter>
+      );
+    },
+  }), [dark, message]);
 
   if (message.role === "user") {
     return (
@@ -75,36 +158,24 @@ export function Message({ message }: { message: MessageType }) {
           </div>
         )}
         <div className="markdown">
-          <ReactMarkdown
-            remarkPlugins={[remarkGfm]}
-            components={{
-              code({ className, children, ...props }) {
-                const match = /language-(\w+)/.exec(className ?? "");
-                const text = String(children).replace(/\n$/, "");
-                if (!match) {
-                  return <code className="inline" {...props}>{children}</code>;
-                }
-                return (
-                  <SyntaxHighlighter
-                    language={match[1]}
-                    style={dark ? oneDark : oneLight}
-                    customStyle={{ margin: "0.5rem 0", borderRadius: 8, fontSize: "0.82rem" }}
-                  >
-                    {text}
-                  </SyntaxHighlighter>
-                );
-              },
-            }}
-          >
+          <ReactMarkdown remarkPlugins={[remarkGfm]} components={components}>
             {r?.answer ?? message.text}
           </ReactMarkdown>
         </div>
         {r && r.citations.length > 0 && (
           <div className="citations" aria-label="Source references">
             {r.citations.map((c) => {
-              const ref = `${c.platform ? c.platform + "/" : ""}${c.path}:${c.start_line}-${c.end_line}`;
-              return <CopyPath key={ref} path={ref} label={ref} />;
+              const ref = `${reference(c)}-${c.end_line}`;
+              return <OpenFile key={ref} citation={c} label={ref} className="citation" />;
             })}
+          </div>
+        )}
+        {r && (
+          <div className="answer-foot">
+            <span>{details(message)}</span>
+            <ActionButton label="Copy answer" done="Copied" run={() => copy(r.answer)} />
+            <ActionButton label="Download" done="Downloaded" run={() => download("answer.md", r.answer, "text/markdown;charset=utf-8")} />
+            {onRunAgain && <button type="button" className="link" onClick={onRunAgain}>Run again and compare</button>}
           </div>
         )}
       </div>

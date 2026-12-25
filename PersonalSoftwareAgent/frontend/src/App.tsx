@@ -1,9 +1,12 @@
 import { FormEvent, useEffect, useRef, useState } from "react";
-import { askQuestion, ApiError, getHealth } from "./api";
+import { ApiError, ask, getHealth, getTasks, type AskBody } from "./api";
 import { History } from "./components/History";
-import { Message as MessageView } from "./components/Message";
-import { clearHistory, deleteConversation, loadHistory, onHistoryChange, saveConversation } from "./history";
-import type { Conversation, HealthResponse, Message, RepoPlatform, RepoState } from "./types";
+import { duration, Message as MessageView } from "./components/Message";
+import { Templates } from "./components/Templates";
+import { Tools } from "./components/Tools";
+import { clearHistory, deleteConversation, loadHistory, onHistoryChange, saveConversation, togglePin } from "./history";
+import { readStored, writeStored } from "./storage";
+import type { Conversation, HealthResponse, Message, Mode, RepoPlatform, RepoState, Task, TaskRun } from "./types";
 
 const REPO_PLATFORMS: RepoPlatform[] = ["ios", "android", "web", "msite"];
 const LABELS: Record<RepoPlatform, string> = { ios: "iOS", android: "Android", web: "Web", msite: "M Site" };
@@ -18,12 +21,7 @@ const MAX_CHARS = 2000;
 // Matches the width in styles.css where the history panel covers the chat.
 const narrow = () => window.matchMedia("(max-width: 800px)").matches;
 
-const EXAMPLES = [
-  "Where is the login API called?",
-  "Explain the complete login flow",
-  "Where are error responses handled?",
-  "How does the app store tokens?",
-];
+const MODE_KEY = "code-agent.mode.v1";
 
 export default function App() {
   const [messages, setMessages] = useState<Message[]>([]);
@@ -36,6 +34,12 @@ export default function App() {
   const [history, setHistory] = useState<Conversation[]>(loadHistory);
   const [conversationId, setConversationId] = useState<string | null>(null);
   const [showHistory, setShowHistory] = useState(() => !narrow());
+  const [tasks, setTasks] = useState<Task[]>([]);
+  const [mode, setMode] = useState<Mode>(() => (readStored<Mode>(MODE_KEY, "detailed") === "fast" ? "fast" : "detailed"));
+  const [progress, setProgress] = useState<string[]>([]);
+  const [elapsed, setElapsed] = useState(0);
+  const abort = useRef<AbortController | null>(null);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
   const nextId = useRef(1);
   const endRef = useRef<HTMLDivElement>(null);
 
@@ -49,6 +53,7 @@ export default function App() {
         setHealthError(null);
       })
       .catch((e: ApiError) => setHealthError(e.message));
+    getTasks().then(setTasks).catch(() => undefined); // an unreachable backend is reported above
   }, []);
 
   useEffect(() => onHistoryChange(setHistory), []);
@@ -57,37 +62,79 @@ export default function App() {
     endRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
   }, [messages, busy]);
 
-  async function send(question: string) {
-    const q = question.trim();
-    if (!q || busy) return;
-    const userMsg: Message = { id: nextId.current++, role: "user", text: q };
-    const asked = [...messages, userMsg];
-    const id = conversationId ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`;
-    const save = (msgs: Message[], session: string | null) => {
+  // Runs a question, or a tool, and saves the conversation as it goes.
+  async function run(text: string, body: Pick<AskBody, "question" | "task" | "inputs" | "previous_report">, fresh = false, task?: TaskRun) {
+    if (busy) return;
+    const session = fresh ? null : sessionId;
+    const id = (fresh ? null : conversationId) ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const asked: Message[] = [...(fresh ? [] : messages), { id: nextId.current++, role: "user", text }];
+    const save = (msgs: Message[], savedSession: string | null) => {
       setMessages(msgs);
-      const title = msgs[0].text.slice(0, 120);
-      setHistory(saveConversation({ id, title, platforms: selected, sessionId: session, updatedAt: Date.now(), messages: msgs }));
+      const title = msgs[0].text.replace(/\s+/g, " ").slice(0, 120);
+      setHistory(saveConversation({ id, title, platforms: selected, sessionId: savedSession, updatedAt: Date.now(), messages: msgs }));
     };
     setConversationId(id);
-    save(asked, sessionId);
+    setSessionId(session);
+    save(asked, session);
     setInput("");
+    setProgress([]);
+    setElapsed(0);
     setBusy(true);
+    const started = Date.now();
+    const seconds = () => Math.round((Date.now() - started) / 1000);
+    const timer = setInterval(() => setElapsed(seconds()), 1000);
+    const controller = new AbortController();
+    abort.current = controller;
     try {
-      const response = await askQuestion(q, sessionId, selected);
-      const session = response.session_id ?? sessionId;
-      setSessionId(session);
-      save([...asked, { id: nextId.current++, role: "agent", text: response.answer, response }], session);
+      const response = await ask(
+        { ...body, session_id: session, platforms: selected, mode },
+        (line) => setProgress((p) => [...p.slice(-3), line]),
+        controller.signal,
+      );
+      const next = response.session_id ?? session;
+      setSessionId(next);
+      save([...asked, { id: nextId.current++, role: "agent", text: response.answer, response, seconds: seconds(), task }], next);
     } catch (e) {
-      const message = e instanceof ApiError ? e.message : "Unexpected error. Check the backend log.";
-      save([...asked, { id: nextId.current++, role: "agent", text: "", error: message }], sessionId);
+      const message = controller.signal.aborted
+        ? "You stopped this question."
+        : e instanceof ApiError ? e.message : "Unexpected error. Check the backend log.";
+      save([...asked, { id: nextId.current++, role: "agent", text: "", error: message }], session);
     } finally {
+      clearInterval(timer);
       setBusy(false);
     }
   }
 
+  function send(question: string) {
+    const q = question.trim();
+    if (q) void run(q, { question: q });
+  }
+
+  function runTask(task: TaskRun, previous?: string) {
+    const values = Object.values(task.inputs).map((v) => v.trim()).filter(Boolean);
+    const between = task.id === "release_check" ? " → " : "\n";
+    const text = `${task.title}${previous ? " (run again)" : ""}: ${values.join(between)}`;
+    void run(text, { task: task.id, inputs: task.inputs, previous_report: previous?.slice(0, 100_000) }, true, task);
+  }
+
+  function useTemplate(text: string) {
+    setInput(text);
+    const box = inputRef.current;
+    if (!box) return;
+    box.focus();
+    const start = text.indexOf("[");
+    // After React has put the text in the box: select the part to fill in.
+    if (start >= 0) requestAnimationFrame(() => box.setSelectionRange(start, text.indexOf("]") + 1));
+  }
+
+  function chooseMode(m: Mode) {
+    setMode(m);
+    writeStored(MODE_KEY, m);
+  }
+
   function onSubmit(e: FormEvent) {
     e.preventDefault();
-    void send(input);
+    send(input);
   }
 
   function newConversation() {
@@ -136,11 +183,6 @@ export default function App() {
   const repoReady = notReady.length === 0;
   const repoName = selected.map((p) => `${LABELS[p]}: ${repoState(health, p)?.name}`).join(" · ");
   const selectedError = notReady.map((p) => repoState(health, p)?.error).find(Boolean);
-  const names = selected.map((p) => LABELS[p]);
-  const examples =
-    names.length > 1
-      ? [...EXAMPLES, `Compare how ${names.slice(0, -1).join(", ")} and ${names[names.length - 1]} handle login errors`]
-      : EXAMPLES;
 
   return (
     <div className="app">
@@ -196,6 +238,7 @@ export default function App() {
           labels={LABELS}
           disabled={busy}
           onOpen={openConversation}
+          onPin={(c) => setHistory(togglePin(c.id))}
           onDelete={removeConversation}
           onClear={removeAll}
         />
@@ -206,23 +249,27 @@ export default function App() {
           <div className="empty">
             <h2>Ask about the codebase</h2>
             <p>Claude reads the code (read-only) and explains it with file and line references.</p>
-            <div className="examples">
-              {examples.map((ex) => (
-                <button key={ex} type="button" className="example" onClick={() => void send(ex)} disabled={!repoReady || busy}>
-                  {ex}
-                </button>
-              ))}
-            </div>
+            <Templates draft={input} onUse={useTemplate} />
+            {tasks.length > 0 && <h2 className="tools-title">Tools</h2>}
+            <Tools tasks={tasks} platforms={selected} ready={repoReady} onRun={(t) => runTask(t)} />
           </div>
         )}
         {messages.map((m) => (
-          <MessageView key={m.id} message={m} />
+          <MessageView
+            key={m.id}
+            message={m}
+            onRunAgain={m.task && !busy && repoReady ? () => runTask(m.task!, m.response?.answer) : undefined}
+          />
         ))}
         {busy && (
           <div className="row">
             <div className="bubble agent loading" role="status" aria-live="polite">
               <span className="dot" /><span className="dot" /><span className="dot" />
-              <span className="loading-text">Claude is reading the code… this can take a minute</span>
+              <div className="loading-text">
+                <div>Claude is reading the code… {duration(elapsed)}</div>
+                {progress.map((line, i) => <div key={i} className="progress-line">{line}</div>)}
+              </div>
+              <button type="button" className="ghost stop" onClick={() => abort.current?.abort()}>Stop</button>
             </div>
           </div>
         )}
@@ -231,12 +278,13 @@ export default function App() {
 
       <form className="composer" onSubmit={onSubmit}>
         <textarea
+          ref={inputRef}
           value={input}
           onChange={(e) => setInput(e.target.value.slice(0, MAX_CHARS))}
           onKeyDown={(e) => {
             if (e.key === "Enter" && !e.shiftKey) {
               e.preventDefault();
-              void send(input);
+              send(input);
             }
           }}
           placeholder={messages[messages.length - 1]?.response?.status === "needs_clarification" ? "Answer the questions above…" : repoReady ? "Ask about a screen, API, model or file…" : "Configure the repository first"}
@@ -246,6 +294,21 @@ export default function App() {
         />
         <div className="composer-foot">
           <span className="count">{input.length}/{MAX_CHARS}</span>
+          <div className="modes" role="group" aria-label="Answer mode">
+            {(["fast", "detailed"] as Mode[]).map((m) => (
+              <button
+                key={m}
+                type="button"
+                className={`ghost ${mode === m ? "active" : ""}`}
+                aria-pressed={mode === m}
+                title={m === "fast" ? "Quicker and cheaper, for simple questions" : "Most thorough, for complex questions and tools"}
+                onClick={() => chooseMode(m)}
+                disabled={busy}
+              >
+                {m === "fast" ? "Fast" : "Detailed"}
+              </button>
+            ))}
+          </div>
           <button type="submit" className="send" disabled={busy || !repoReady || !input.trim()}>
             {busy ? "Working…" : "Send"}
           </button>

@@ -117,9 +117,30 @@ A simple question takes 10–30 seconds. A broad "explain the whole flow" questi
 
 The project's `CLAUDE.md` is loaded, so Claude also follows the repo's own architecture notes.
 
+The start page has question templates (`[brackets]` mark the part to fill in; you can save your own) and tools.
+
+### Tools
+
+Each tool is a short form that runs a prepared, read-only task on the selected platforms (`backend/app/tasks.py`):
+- **UBA tracking audit**, **Platform gap report**, **Change impact check**, **Requirement to plan**, **Bug investigator** (paste a Jira ticket or crash log), **Test case generator**.
+- **Release check** compares two branches or tags of one platform. The backend runs read-only `git log` and `git diff`, leaves out secret and generated files, and gives Claude the result. Very large releases are cut short, and the report says so.
+
+**Run again and compare** under a tool's answer repeats it and lists what changed since that report.
+
+### Answers
+
+- **Fast / Detailed**: Fast uses `CLAUDE_FAST_MODEL`. The mode, time and approximate usage are shown under each answer.
+- **Stop** ends the question and the Claude process at once.
+- **Copy table** pastes as a real table into Excel, Google Sheets and Jira; **Download for Excel** saves a CSV.
+- Click a file reference to open it at that line (Xcode for iOS; otherwise Android Studio, VS Code, Cursor or a JetBrains editor, whichever is installed). Option-click copies the path.
+
+### Access
+
+The dashboard and backend listen on this Mac only, and the backend refuses requests from other websites. There is no login, so do not expose the ports to a network.
+
 ### History
 
-The **History** panel lists past conversations (up to 100). Click one to reopen it with its platforms selected and continue it. History is saved in the browser's local storage, so each browser has its own history. Claude Code deletes its own old sessions (after 30 days by default); such a conversation can still be read, but not continued.
+The **History** panel lists past conversations (up to 100). Click one to reopen it with its platforms selected and continue it. Search looks through questions and answers, and ★ pins a conversation to the top. History is saved in the browser's local storage, so each browser has its own history. Claude Code deletes its own old sessions (after 30 days by default); such a conversation can still be read, but not continued.
 
 ## Configuration reference
 
@@ -130,7 +151,9 @@ The **History** panel lists past conversations (up to 100). Click one to reopen 
 | `EXTRA_EXCLUDED_DIRS` | (unset) | Extra folder names that are never cited, comma separated |
 | `CLAUDE_BIN` | `claude` | Claude Code CLI binary |
 | `CLAUDE_MODEL` | (CLI default) | Model alias or ID, for example `sonnet` to make answers cheaper and faster |
+| `CLAUDE_FAST_MODEL` | sonnet | Model for the Fast switch |
 | `CLAUDE_TIMEOUT_SECONDS` | 300 | Max time per answer |
+| `TASK_TIMEOUT_SECONDS` | 900 | Max time per tool run |
 | `CORS_ORIGINS` | localhost:5173 | Allowed frontend origins |
 | `LOG_LEVEL` | INFO | Backend log level |
 
@@ -138,6 +161,8 @@ The **History** panel lists past conversations (up to 100). Click one to reopen 
 
 - `GET /api/health`: repo state, Claude CLI version.
 - `POST /api/chat` with `{"question": "...", "platforms": ["ios", "android"], "session_id": "<optional, from the previous answer>"}`. It returns `answer` (Markdown), `citations`, `verified` (true when at least one citation was checked) and `session_id`.
+- `POST /api/chat/stream`: same body, answered as one JSON object per line (`progress`, then `done` or `error`). Both also accept `mode` (`fast` or `detailed`), and `task` with `inputs` instead of `question`.
+- `GET /api/tasks`, `GET /api/refs?platform=ios`, `POST /api/open`.
 
 Errors use `{"error": {"code": "...", "message": "..."}}`. Codes:
 - `repo_unavailable` (503)

@@ -1,4 +1,4 @@
-import type { ChatResponse, HealthResponse, RepoPlatform } from "./types";
+import type { ChatResponse, HealthResponse, Mode, RepoPlatform, Task } from "./types";
 
 export class ApiError extends Error {
   constructor(message: string, public code: string) {
@@ -6,28 +6,63 @@ export class ApiError extends Error {
   }
 }
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
+async function send(path: string, init?: RequestInit): Promise<Response> {
   let res: Response;
   try {
     res = await fetch(path, {
       ...init,
       headers: { "Content-Type": "application/json", ...(init?.headers ?? {}) },
     });
-  } catch {
+  } catch (e) {
+    if (init?.signal?.aborted) throw e;
     throw new ApiError("Cannot reach the backend. Is it running on 127.0.0.1:8000?", "network");
   }
-  const body = await res.json().catch(() => null);
   if (!res.ok) {
-    const err = body?.error;
+    const err = (await res.json().catch(() => null))?.error;
     throw new ApiError(err?.message ?? `Request failed (${res.status})`, err?.code ?? "http");
   }
-  return body as T;
+  return res;
 }
 
-export const getHealth = () => request<HealthResponse>("/api/health");
+const get = async <T>(path: string) => (await (await send(path)).json()) as T;
 
-export const askQuestion = (question: string, sessionId: string | null, platforms: RepoPlatform[]) =>
-  request<ChatResponse>("/api/chat", {
-    method: "POST",
-    body: JSON.stringify({ question, session_id: sessionId, platforms }),
-  });
+export const getHealth = () => get<HealthResponse>("/api/health");
+export const getTasks = async () => (await get<{ tasks: Task[] }>("/api/tasks")).tasks;
+export const getRefs = async (p: RepoPlatform) => (await get<{ refs: string[] }>(`/api/refs?platform=${p}`)).refs;
+
+export const openFile = (platform: RepoPlatform, path: string, line: number) =>
+  send("/api/open", { method: "POST", body: JSON.stringify({ platform, path, line }) });
+
+export interface AskBody {
+  question?: string;
+  task?: string;
+  inputs?: Record<string, string>;
+  previous_report?: string;
+  session_id: string | null;
+  platforms: RepoPlatform[];
+  mode: Mode;
+}
+
+// Reads the answer as one JSON object per line: progress lines, then `done` or `error`.
+export async function ask(body: AskBody, onProgress: (text: string) => void, signal: AbortSignal): Promise<ChatResponse> {
+  const res = await send("/api/chat/stream", { method: "POST", body: JSON.stringify(body), signal });
+  const reader = res.body!.getReader();
+  const decoder = new TextDecoder();
+  let buffer = "";
+  for (;;) {
+    const { done, value } = await reader.read().catch((e) => {
+      if (signal.aborted) throw e;
+      throw new ApiError("The connection to the backend was lost before the answer arrived.", "network");
+    });
+    if (done) throw new ApiError("The backend stopped before the answer was ready.", "network");
+    buffer += decoder.decode(value, { stream: true });
+    const lines = buffer.split("\n");
+    buffer = lines.pop()!;
+    for (const line of lines) {
+      const event = JSON.parse(line);
+      if (event.type === "progress") onProgress(event.text);
+      else if (event.type === "error") throw new ApiError(event.message, event.code);
+      else return event.response;
+    }
+  }
+}

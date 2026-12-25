@@ -6,12 +6,17 @@ Code login of whoever started the backend, which is why this app is for
 personal use on that person's Mac only (see README, "AI provider").
 """
 
+import asyncio
 import json
 import logging
+import os
 import re
+import signal
 import subprocess
+import tempfile
+import time
 from dataclasses import dataclass
-from typing import List, Optional
+from typing import AsyncIterator, Awaitable, Callable, List, Optional, Union
 
 from .config import SECRET_DIRS, SECRET_FILE_GLOBS, Settings
 from .repo import PLATFORM_NAMES, RepoInfo, resolve_inside_repo
@@ -113,11 +118,13 @@ def _permission_settings() -> str:
     return json.dumps({"permissions": {"deny": deny}})
 
 
-def build_command(settings: Settings, session_id: Optional[str], repos: List[RepoInfo]) -> List[str]:
+def build_command(
+    settings: Settings, session_id: Optional[str], repos: List[RepoInfo], fast: bool = False, stream: bool = False
+) -> List[str]:
     cmd = [
         settings.claude_bin,
         "-p",
-        "--output-format", "json",
+        "--output-format", "stream-json" if stream else "json",
         "--tools", READ_ONLY_TOOLS,
         "--allowedTools", READ_ONLY_TOOLS,
         "--permission-mode", "dontAsk",
@@ -128,41 +135,61 @@ def build_command(settings: Settings, session_id: Optional[str], repos: List[Rep
     # The first repo is the working directory; any others are added as readable folders.
     for extra in repos[1:]:
         cmd += ["--add-dir", str(extra.root)]
-    if settings.claude_model.strip():
-        cmd += ["--model", settings.claude_model.strip()]
+    if stream:
+        cmd += ["--verbose"]  # required by stream-json
+    model = (settings.claude_fast_model if fast else settings.claude_model).strip()
+    if model:
+        cmd += ["--model", model]
     if session_id:
         cmd += ["--resume", session_id]
     return cmd
 
 
-def ask_claude(repos: List[RepoInfo], question: str, settings: Settings, session_id: Optional[str] = None) -> ClaudeAnswer:
+def ask_claude(repos: List[RepoInfo], question: str, settings: Settings, session_id: Optional[str] = None,
+               fast: bool = False, timeout: Optional[int] = None) -> ClaudeAnswer:
+    timeout = timeout or settings.claude_timeout_seconds
     # The question goes in on stdin, never as an argument, so it cannot be read as a CLI flag.
     try:
         proc = subprocess.run(
-            build_command(settings, session_id, repos),
+            build_command(settings, session_id, repos, fast),
             input=question,
             cwd=str(repos[0].root),
             capture_output=True,
             text=True,
-            timeout=settings.claude_timeout_seconds,
+            timeout=timeout,
             check=False,
         )
     except FileNotFoundError:
-        raise ClaudeError("claude_unavailable", f"Claude Code CLI not found ({settings.claude_bin}). Install it and log in.")
+        raise _not_installed(settings)
     except subprocess.TimeoutExpired:
-        raise ClaudeError("claude_timeout", f"Claude did not answer within {settings.claude_timeout_seconds} seconds.")
+        raise _timed_out(timeout)
 
     try:
         result = json.loads(proc.stdout)
     except (json.JSONDecodeError, TypeError):
-        logger.warning("claude exited %s, stderr=%s", proc.returncode, proc.stderr.strip()[:500])
-        if session_id and "no conversation found" in (proc.stderr or "").lower():
-            raise ClaudeError(
-                "session_expired",
-                "Claude no longer has this conversation, so it cannot be continued. Start a new conversation to ask again.",
-            )
-        raise ClaudeError("claude_failed", _failure_message(proc.stderr))
+        raise _no_result(proc.returncode, proc.stderr, session_id)
+    return _to_answer(result, repos, settings)
 
+
+def _not_installed(settings: Settings) -> ClaudeError:
+    return ClaudeError("claude_unavailable", f"Claude Code CLI not found ({settings.claude_bin}). Install it and log in.")
+
+
+def _timed_out(timeout: int) -> ClaudeError:
+    return ClaudeError("claude_timeout", f"Claude did not answer within {timeout} seconds.")
+
+
+def _no_result(returncode: Optional[int], stderr: str, session_id: Optional[str]) -> ClaudeError:
+    logger.warning("claude exited %s, stderr=%s", returncode, (stderr or "").strip()[:500])
+    if session_id and "no conversation found" in (stderr or "").lower():
+        return ClaudeError(
+            "session_expired",
+            "Claude no longer has this conversation, so it cannot be continued. Start a new conversation to ask again.",
+        )
+    return ClaudeError("claude_failed", _failure_message(stderr))
+
+
+def _to_answer(result: dict, repos: List[RepoInfo], settings: Settings) -> ClaudeAnswer:
     if result.get("is_error") or result.get("subtype") != "success":
         logger.warning("claude error result subtype=%s", result.get("subtype"))
         raise ClaudeError("claude_failed", str(result.get("result") or "Claude could not answer this question."))
@@ -178,6 +205,87 @@ def ask_claude(repos: List[RepoInfo], question: str, settings: Settings, session
         num_turns=int(result.get("num_turns") or 0),
         cost_usd=result.get("total_cost_usd"),
     )
+
+
+def _describe(event: dict, repos: List[RepoInfo]) -> List[str]:
+    """Turn the tool calls in a stream event into short progress lines."""
+    lines = []
+    if event.get("type") != "assistant":
+        return lines
+    for block in (event.get("message") or {}).get("content") or []:
+        if not isinstance(block, dict) or block.get("type") != "tool_use":
+            continue
+        args = block.get("input") or {}
+        if block.get("name") == "Read":
+            path = str(args.get("file_path") or "")
+            for repo in repos:
+                if path.startswith(f"{repo.root}/"):
+                    path = f"{PLATFORM_NAMES[repo.platform]}: {path[len(str(repo.root)) + 1:]}"
+                    break
+            lines.append(f"Reading {path}")
+        else:
+            lines.append(f"Searching for {args.get('pattern') or 'files'}"[:160])
+    return lines
+
+
+def _kill(proc: asyncio.subprocess.Process) -> None:
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)  # its own group, so helper processes go too
+    except ProcessLookupError:
+        pass
+
+
+async def stream_claude(
+    repos: List[RepoInfo], question: str, settings: Settings, session_id: Optional[str], fast: bool, timeout: int,
+    disconnected: Callable[[], Awaitable[bool]],
+) -> AsyncIterator[Union[str, ClaudeAnswer]]:
+    """Like ask_claude, but yields progress lines before the final answer.
+
+    Claude is stopped as soon as the caller goes away, so an abandoned question uses no more quota.
+    """
+    with tempfile.TemporaryFile() as stdin, tempfile.TemporaryFile() as stderr:
+        stdin.write(question.encode())
+        stdin.seek(0)
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                *build_command(settings, session_id, repos, fast, stream=True),
+                stdin=stdin, stdout=asyncio.subprocess.PIPE, stderr=stderr,
+                cwd=str(repos[0].root), start_new_session=True, limit=32 * 1024 * 1024,
+            )
+        except FileNotFoundError:
+            raise _not_installed(settings)
+        deadline = time.monotonic() + timeout
+        result = None
+        try:
+            while True:
+                try:
+                    line = await asyncio.wait_for(proc.stdout.readline(), 1)
+                except asyncio.TimeoutError:
+                    if await disconnected():
+                        logger.info("question stopped by the user")
+                        return
+                    if time.monotonic() > deadline:
+                        raise _timed_out(timeout)
+                    continue
+                if not line:
+                    break
+                try:
+                    event = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                if event.get("type") == "result":
+                    result = event
+                for text in _describe(event, repos):
+                    yield text
+            await proc.wait()
+        finally:
+            if proc.returncode is None:
+                _kill(proc)
+                await asyncio.shield(proc.wait())
+        if result is None:
+            stderr.seek(0)
+            raise _no_result(proc.returncode, stderr.read().decode(errors="replace"), session_id)
+    yield _to_answer(result, repos, settings)
 
 
 def _failure_message(stderr: str) -> str:
