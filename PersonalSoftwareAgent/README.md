@@ -67,15 +67,24 @@ Set `IOS_PROJECT_PATH`, `ANDROID_PROJECT_PATH` and/or `WEB_PROJECT_PATH` in `.en
 - Python 3.9+
 - Claude Code CLI, installed and logged in. Run `claude` once in a terminal and complete the login.
 
-## Install
+## Install (any Mac)
 
 ```bash
-cd ~/Desktop/"MY Agents"/PersonalSoftwareAgent
-python3 -m venv backend/.venv
-backend/.venv/bin/pip install -r backend/requirements-dev.txt
-(cd frontend && npm install)
-cp .env.example .env      # then set IOS_PROJECT_PATH
+cd /path/to/PersonalSoftwareAgent
+scripts/setup.sh
 ```
+
+`setup.sh` checks Python, Node and the Claude Code CLI, installs the backend and frontend packages, then asks for each repo folder. Drag the folder in from Finder or type its path, and press Enter to skip a platform. Each path is checked before it is saved to `.env`. Re-run it any time to change paths (Enter keeps the current value, `-` clears it).
+
+Manual alternative: `python3 -m venv backend/.venv`, `backend/.venv/bin/pip install -r backend/requirements-dev.txt`, `(cd frontend && npm install)`, `cp .env.example .env` and edit the `*_PROJECT_PATH` lines.
+
+## Sharing the code
+
+```bash
+scripts/package.sh            # writes ~/Desktop/PersonalSoftwareAgent.zip
+```
+
+The zip leaves out your `.env` (your repo paths), `backend/.venv`, `node_modules`, logs and build output, because those only work on your Mac. The receiver unzips it and runs `scripts/setup.sh`. Questions then run under the receiver's own Claude Code login.
 
 Rules the backend enforces on `IOS_PROJECT_PATH`:
 - It must be an absolute path to an existing directory, not `/` or your home folder.
@@ -83,6 +92,10 @@ Rules the backend enforces on `IOS_PROJECT_PATH`:
 - The agent folder and the repo must not contain each other.
 
 ## Run
+
+Double-click `start.command` in Finder. It starts the backend and frontend and opens the dashboard in your browser (on a new Mac it runs setup first). Keep its window open while you work: closing it or pressing Ctrl+C stops the agent. You can also double-click `stop.command` to stop it.
+
+Or, to run in the background from a terminal:
 
 ```bash
 scripts/start.sh     # backend http://127.0.0.1:8000, frontend http://localhost:5173

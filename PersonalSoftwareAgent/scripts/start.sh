@@ -6,15 +6,15 @@ RUN="$ROOT/runtime"
 mkdir -p "$RUN"
 
 if [[ ! -f "$ROOT/.env" ]]; then
-  echo "Missing .env. Run: cp .env.example .env  and set IOS_PROJECT_PATH." >&2
+  echo "Missing .env. Run: scripts/setup.sh" >&2
   exit 1
 fi
 if [[ ! -x "$ROOT/backend/.venv/bin/python" ]]; then
-  echo "Backend venv missing. Run the install steps in README.md first." >&2
+  echo "Backend venv missing. Run: scripts/setup.sh" >&2
   exit 1
 fi
 if [[ ! -d "$ROOT/frontend/node_modules" ]]; then
-  echo "Frontend dependencies missing. Run: (cd frontend && npm install)" >&2
+  echo "Frontend dependencies missing. Run: scripts/setup.sh" >&2
   exit 1
 fi
 
