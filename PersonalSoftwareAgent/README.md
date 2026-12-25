@@ -117,6 +117,10 @@ A simple question takes 10–30 seconds. A broad "explain the whole flow" questi
 
 The project's `CLAUDE.md` is loaded, so Claude also follows the repo's own architecture notes.
 
+### History
+
+The **History** panel lists past conversations (up to 100). Click one to reopen it with its platforms selected and continue it. History is saved in the browser's local storage, so each browser has its own history. Claude Code deletes its own old sessions (after 30 days by default); such a conversation can still be read, but not continued.
+
 ## Configuration reference
 
 | Variable | Default | Purpose |
@@ -137,7 +141,7 @@ The project's `CLAUDE.md` is loaded, so Claude also follows the repo's own archi
 
 Errors use `{"error": {"code": "...", "message": "..."}}`. Codes:
 - `repo_unavailable` (503)
-- `claude_unavailable`, `claude_timeout`, `claude_failed` (502)
+- `claude_unavailable`, `claude_timeout`, `claude_failed`, `session_expired` (502)
 - validation errors (422)
 - `internal_error` (500)
 

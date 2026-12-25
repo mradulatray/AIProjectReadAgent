@@ -81,3 +81,10 @@ def test_selection_must_be_valid_and_configured(client, fake):
     assert client.post("/api/chat", json={"question": "x", "platforms": ["windows"]}).status_code == 422
     assert client.post("/api/chat", json={"question": "x", "platforms": ["ios", "msite"]}).status_code == 503
     assert fake.calls == []
+
+
+def test_prompt_treats_selected_platforms_as_the_scope(all_four):
+    prompt = build_system_prompt(resolve_repos(all_four, ["ios", "msite"]))
+    assert "already chosen the platforms in the app: iOS, M Site." in prompt
+    assert "Never ask which platform" in prompt and "{platforms}" not in prompt
+    assert "in the app: Android." in build_system_prompt(resolve_repos(all_four, ["android"]))

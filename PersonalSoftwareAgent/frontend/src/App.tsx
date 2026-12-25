@@ -1,7 +1,9 @@
 import { FormEvent, useEffect, useRef, useState } from "react";
 import { askQuestion, ApiError, getHealth } from "./api";
+import { History } from "./components/History";
 import { Message as MessageView } from "./components/Message";
-import type { HealthResponse, Message, RepoPlatform, RepoState } from "./types";
+import { clearHistory, deleteConversation, loadHistory, onHistoryChange, saveConversation } from "./history";
+import type { Conversation, HealthResponse, Message, RepoPlatform, RepoState } from "./types";
 
 const REPO_PLATFORMS: RepoPlatform[] = ["ios", "android", "web", "msite"];
 const LABELS: Record<RepoPlatform, string> = { ios: "iOS", android: "Android", web: "Web", msite: "M Site" };
@@ -12,6 +14,9 @@ function repoState(h: HealthResponse | null, p: RepoPlatform): RepoState | undef
 }
 
 const MAX_CHARS = 2000;
+
+// Matches the width in styles.css where the history panel covers the chat.
+const narrow = () => window.matchMedia("(max-width: 800px)").matches;
 
 const EXAMPLES = [
   "Where is the login API called?",
@@ -28,6 +33,9 @@ export default function App() {
   const [healthError, setHealthError] = useState<string | null>(null);
   const [sessionId, setSessionId] = useState<string | null>(null);
   const [selected, setSelected] = useState<RepoPlatform[]>(["ios"]);
+  const [history, setHistory] = useState<Conversation[]>(loadHistory);
+  const [conversationId, setConversationId] = useState<string | null>(null);
+  const [showHistory, setShowHistory] = useState(() => !narrow());
   const nextId = useRef(1);
   const endRef = useRef<HTMLDivElement>(null);
 
@@ -43,6 +51,8 @@ export default function App() {
       .catch((e: ApiError) => setHealthError(e.message));
   }, []);
 
+  useEffect(() => onHistoryChange(setHistory), []);
+
   useEffect(() => {
     endRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
   }, [messages, busy]);
@@ -51,16 +61,25 @@ export default function App() {
     const q = question.trim();
     if (!q || busy) return;
     const userMsg: Message = { id: nextId.current++, role: "user", text: q };
-    setMessages((m) => [...m, userMsg]);
+    const asked = [...messages, userMsg];
+    const id = conversationId ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const save = (msgs: Message[], session: string | null) => {
+      setMessages(msgs);
+      const title = msgs[0].text.slice(0, 120);
+      setHistory(saveConversation({ id, title, platforms: selected, sessionId: session, updatedAt: Date.now(), messages: msgs }));
+    };
+    setConversationId(id);
+    save(asked, sessionId);
     setInput("");
     setBusy(true);
     try {
       const response = await askQuestion(q, sessionId, selected);
-      if (response.session_id) setSessionId(response.session_id);
-      setMessages((m) => [...m, { id: nextId.current++, role: "agent", text: response.answer, response }]);
+      const session = response.session_id ?? sessionId;
+      setSessionId(session);
+      save([...asked, { id: nextId.current++, role: "agent", text: response.answer, response }], session);
     } catch (e) {
       const message = e instanceof ApiError ? e.message : "Unexpected error. Check the backend log.";
-      setMessages((m) => [...m, { id: nextId.current++, role: "agent", text: "", error: message }]);
+      save([...asked, { id: nextId.current++, role: "agent", text: "", error: message }], sessionId);
     } finally {
       setBusy(false);
     }
@@ -76,6 +95,30 @@ export default function App() {
     setMessages([]);
     setInput("");
     setSessionId(null);
+    setConversationId(null);
+  }
+
+  function openConversation(c: Conversation) {
+    if (busy) return;
+    nextId.current = Math.max(0, ...c.messages.map((m) => m.id)) + 1;
+    setMessages(c.messages);
+    setSelected(c.platforms);
+    setSessionId(c.sessionId);
+    setConversationId(c.id);
+    setInput("");
+    if (narrow()) setShowHistory(false);
+  }
+
+  function removeConversation(c: Conversation) {
+    if (busy || !window.confirm(`Delete "${c.title}" from history?`)) return;
+    setHistory(deleteConversation(c.id));
+    if (c.id === conversationId) newConversation();
+  }
+
+  function removeAll() {
+    if (busy || !window.confirm("Delete all conversations from history?")) return;
+    setHistory(clearHistory());
+    newConversation();
   }
 
   function togglePlatform(p: RepoPlatform) {
@@ -86,6 +129,7 @@ export default function App() {
     setSelected(next);
     setMessages([]);
     setSessionId(null);
+    setConversationId(null);
   }
 
   const notReady = selected.filter((p) => !repoState(health, p)?.valid);
@@ -128,6 +172,9 @@ export default function App() {
           <span className={`status ${repoReady ? "ok" : "bad"}`}>
             {repoReady ? "Ready" : "Not ready"}
           </span>
+          <button type="button" className="ghost" aria-pressed={showHistory} onClick={() => setShowHistory((s) => !s)}>
+            {showHistory ? "Hide history" : "History"}
+          </button>
           <button type="button" className="ghost" onClick={newConversation} disabled={busy || messages.length === 0}>
             New conversation
           </button>
@@ -141,6 +188,19 @@ export default function App() {
         </div>
       )}
 
+      <div className="body">
+      {showHistory && (
+        <History
+          conversations={history}
+          activeId={conversationId}
+          labels={LABELS}
+          disabled={busy}
+          onOpen={openConversation}
+          onDelete={removeConversation}
+          onClear={removeAll}
+        />
+      )}
+      <div className="column">
       <main className="chat">
         {messages.length === 0 && (
           <div className="empty">
@@ -191,6 +251,8 @@ export default function App() {
           </button>
         </div>
       </form>
+      </div>
+      </div>
     </div>
   );
 }

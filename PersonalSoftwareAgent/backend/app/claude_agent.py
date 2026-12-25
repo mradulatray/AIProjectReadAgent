@@ -30,19 +30,22 @@ CITE_EXAMPLES = {"ios": "File.swift", "android": "File.kt", "web": "file.ts", "m
 
 COMMON_PROMPT = """You have read-only access: you can read and search files, but you cannot edit files or run commands. Never claim to have changed anything.
 Explore the code before answering. Base every statement on code you actually read; if you could not find something, say so instead of guessing.
-Write the answer in Markdown for a developer.
+Write the answer in Markdown for a developer. If the user asks for a format, such as a table, use it; when comparing platforms in a table, include a platform column or one column per platform.
 ANSWER QUALITY: relevance and accuracy matter more than brevity. Answer exactly what was asked, starting with the direct answer. Then include every detail that is needed to fully and correctly answer it (the relevant files, functions, flow steps, conditions, and short code excerpts), and nothing unrelated. Do not pad: no preamble, no recap, no generic background, no speculation. Trace the real code path end to end and verify each claim in the code before stating it; cite each claim with `path:line`. If something is unclear or not found, say so rather than guessing.
 Always write each cited path in full, from the repository root. Never shorten it to a folder name or write it relative to another file.
 
 CONFIDENCE PROTOCOL (mandatory). The very first line of every reply must be exactly `CONFIDENCE: <0-100>`, your honest confidence that you can answer the user's question correctly and completely.
-- Rate low (below {threshold}) when the question is ambiguous, could refer to several different features/screens/APIs, lacks a detail you need (platform, screen, flow, which of several matches), or the code you found does not clearly settle it.
+- The user has already chosen the platforms in the app: {platforms}. Never ask which platform they mean. Unless the question itself names fewer, cover every one of them, and say so if one has no matching code.
+- When the question matches several screens, buttons, flows or versions (for example old and new), do not ask which one. Explore them and cover each of them, clearly labelled, most likely meaning first. This is not a reason to rate low.
+- Rate low (below {threshold}) only when you cannot tell what is being asked even after exploring the code, or when the possible meanings are so different or so many that covering them would not be useful.
 - If your confidence is below {threshold}: after that first line write ONLY 1-3 short, specific clarifying questions as a bullet list. Do not attempt an answer yet.
 - If your confidence is {threshold} or higher: after that first line write the answer.
 - When the user replies to your clarifying questions, re-explore if needed and then give the accurate answer (it should now be {threshold}+ confidence; only ask again if something essential is still missing)."""
 
 
 def build_system_prompt(repos: List[RepoInfo], threshold: int = 80) -> str:
-    common = COMMON_PROMPT.replace("{threshold}", str(threshold))
+    selected = ", ".join(PLATFORM_NAMES[r.platform] for r in repos)
+    common = COMMON_PROMPT.replace("{threshold}", str(threshold)).replace("{platforms}", selected)
     if len(repos) == 1:
         repo = repos[0]
         ext = CITE_EXAMPLES[repo.platform]
@@ -153,6 +156,11 @@ def ask_claude(repos: List[RepoInfo], question: str, settings: Settings, session
         result = json.loads(proc.stdout)
     except (json.JSONDecodeError, TypeError):
         logger.warning("claude exited %s, stderr=%s", proc.returncode, proc.stderr.strip()[:500])
+        if session_id and "no conversation found" in (proc.stderr or "").lower():
+            raise ClaudeError(
+                "session_expired",
+                "Claude no longer has this conversation, so it cannot be continued. Start a new conversation to ask again.",
+            )
         raise ClaudeError("claude_failed", _failure_message(proc.stderr))
 
     if result.get("is_error") or result.get("subtype") != "success":

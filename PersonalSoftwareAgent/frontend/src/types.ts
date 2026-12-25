@@ -41,3 +41,12 @@ export interface Message {
   response?: ChatResponse;
   error?: string;
 }
+
+export interface Conversation {
+  id: string;
+  title: string;
+  platforms: RepoPlatform[];
+  sessionId: string | null;
+  updatedAt: number;
+  messages: Message[];
+}
