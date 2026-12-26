@@ -5,6 +5,7 @@ This Mac: no login. Other devices: only when NETWORK_PASSWORD is set, and only a
 
 import hmac
 import ipaddress
+import re
 import secrets
 import time
 from collections import deque
@@ -21,6 +22,12 @@ LOCAL_CLIENTS = {"127.0.0.1", "::1"}
 LOCAL_HOSTS = {"127.0.0.1", "localhost"}
 LOCAL_ONLY_PATHS = {"/api/open"}  # acts on this Mac's screen
 COOKIE = "agent_session"
+# Only a plain name or IPv4 address with an optional port. Anything else in the Host header is an attack.
+HOST = re.compile(r"([A-Za-z0-9.-]+)(?::\d{1,5})?")
+CONTENT_POLICY = (
+    "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; "
+    "object-src 'none'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'"
+)
 SESSION_SECONDS = 12 * 3600
 MAX_FAILURES = 5  # per device
 MAX_FAILURES_TOTAL = 30  # all devices together
@@ -64,7 +71,8 @@ class Access:
             if not (settings.network_enabled and urlsplit(origin).netloc == host):
                 return _error(403, "forbidden_origin", "Requests from this site are not allowed.")
 
-        path = request.url.path
+        # Not request.url.path: that is rebuilt from the Host header, which the caller controls (CVE-2026-48710).
+        path = request.scope["path"]
         if not self._is_local(request):
             if not settings.network_enabled:
                 return _error(403, "network_off", "Network access is turned off.")
@@ -76,6 +84,10 @@ class Access:
                 return _error(403, "local_only", "Files can only be opened on the Mac that runs the agent.")
         response = await call_next(request)
         response.headers["X-Frame-Options"] = "DENY"
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        # "no-referrer" would make browsers send the login form with "Origin: null", which is refused.
+        response.headers["Referrer-Policy"] = "same-origin"
+        response.headers["Content-Security-Policy"] = CONTENT_POLICY
         return response
 
     @staticmethod
@@ -84,10 +96,10 @@ class Access:
 
     @staticmethod
     def _host_allowed(host: str, settings: Settings) -> bool:
-        try:
-            name = (urlsplit(f"//{host}").hostname or "").rstrip(".")
-        except ValueError:
+        match = HOST.fullmatch(host)
+        if not match:
             return False
+        name = match.group(1).lower().rstrip(".")
         if name in LOCAL_HOSTS:
             return True
         if not settings.network_enabled:

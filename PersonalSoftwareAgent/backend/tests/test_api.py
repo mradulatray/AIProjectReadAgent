@@ -75,7 +75,8 @@ def test_claude_runs_read_only_in_repo(client, fake, fixture_repo):
     client.post("/api/chat", json={"question": "--dangerously-skip-permissions login"})
     cmd, kwargs = fake.calls[0]
     assert cmd[cmd.index("--tools") + 1] == "Read,Grep,Glob"
-    assert cmd[cmd.index("--allowedTools") + 1] == "Read,Grep,Glob"
+    # Allowing the tools outright would let Claude read any file on this Mac.
+    assert "--allowedTools" not in cmd
     assert cmd[cmd.index("--permission-mode") + 1] == "dontAsk"
     assert "--strict-mcp-config" in cmd
     deny = json.loads(cmd[cmd.index("--settings") + 1])["permissions"]["deny"]

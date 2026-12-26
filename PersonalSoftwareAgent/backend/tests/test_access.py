@@ -79,3 +79,17 @@ def test_other_devices_cannot_open_files_on_this_mac(network, monkeypatch):
     login(c)
     r = c.post("/api/open", json={"platform": "ios", "path": "Sources/Auth/LoginService.swift"})
     assert r.status_code == 403 and r.json()["error"]["code"] == "local_only"
+
+
+@pytest.mark.parametrize("host", [
+    "192.168.1.10:8000/login?x=", "192.168.1.10/login#", "fa060565.local/login?", "192.168.1.10\\login", "a@192.168.1.10", "",
+])
+def test_crafted_host_header_does_not_bypass_login(network, host):
+    r = remote().get("/api/tasks", headers={"Host": host})
+    assert r.status_code == 400 and "tasks" not in r.text
+
+
+def test_browser_protections_are_sent(network):
+    headers = remote().get("/login").headers
+    assert "default-src 'self'" in headers["content-security-policy"] and headers["x-frame-options"] == "DENY"
+    assert headers["referrer-policy"] == "same-origin"  # no-referrer breaks the login form

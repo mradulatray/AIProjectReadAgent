@@ -30,7 +30,7 @@ SESSION_ID = re.compile(r"^[0-9a-fA-F-]{36}$")
 
 settings: Settings = get_settings()
 
-app = FastAPI(title="Personal iOS + Android + Web + M Site Code Agent", version="0.4.0")
+app = FastAPI(title="Personal iOS + Android + Web + M Site Code Agent", version="0.4.0", docs_url=None, redoc_url=None, openapi_url=None)
 app.add_middleware(
     CORSMiddleware,
     allow_origins=settings.cors_origin_list,

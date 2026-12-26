@@ -103,6 +103,8 @@ export function Message({ message, onRunAgain }: { message: MessageType; onRunAg
   // Stable between renders, so tables and buttons keep their state while the page updates.
   const components = useMemo<Components>(() => ({
     table: ({ children }) => <Table>{children}</Table>,
+    // Never load images from an answer: text planted in a repo could use one to send code to another site.
+    img: ({ alt }) => <>{alt}</>,
     code({ className, children, ...props }) {
       const match = /language-(\w+)/.exec(className ?? "");
       const text = String(children).replace(/\n$/, "");

@@ -126,7 +126,8 @@ def build_command(
         "-p",
         "--output-format", "stream-json" if stream else "json",
         "--tools", READ_ONLY_TOOLS,
-        "--allowedTools", READ_ONLY_TOOLS,
+        # No --allowedTools: that would allow these tools on every file of this Mac. Without it,
+        # dontAsk permits them only inside the working directory and the --add-dir folders.
         "--permission-mode", "dontAsk",
         "--strict-mcp-config",
         "--settings", _permission_settings(),
