@@ -17,6 +17,7 @@ async function send(path: string, init?: RequestInit): Promise<Response> {
     if (init?.signal?.aborted) throw e;
     throw new ApiError("Cannot reach the backend. Is it running on 127.0.0.1:8000?", "network");
   }
+  if (res.status === 401) window.location.assign("/login"); // only other devices need to log in
   if (!res.ok) {
     const err = (await res.json().catch(() => null))?.error;
     throw new ApiError(err?.message ?? `Request failed (${res.status})`, err?.code ?? "http");

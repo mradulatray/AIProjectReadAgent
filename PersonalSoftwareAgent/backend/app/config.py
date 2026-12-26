@@ -5,6 +5,8 @@ from typing import List
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
+FRONTEND_DIST = PROJECT_ROOT / "frontend" / "dist"
+NETWORK_PASSWORD_MIN_CHARS = 10
 RUNTIME_DIR = PROJECT_ROOT / "runtime"
 
 # Directories that are never searched or read, wherever they appear in the repo.
@@ -105,6 +107,16 @@ class Settings(BaseSettings):
 
     cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
     log_level: str = "INFO"
+    # Set to let other devices on the network use the dashboard after logging in. Empty: this Mac only.
+    network_password: str = ""
+
+    @property
+    def network_enabled(self) -> bool:
+        return len(self.network_password.strip()) >= NETWORK_PASSWORD_MIN_CHARS
+
+    @property
+    def bind_host(self) -> str:
+        return "0.0.0.0" if self.network_enabled else "127.0.0.1"
 
     @property
     def excluded_dirs(self) -> List[str]:

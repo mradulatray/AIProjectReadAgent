@@ -20,7 +20,21 @@ export const toHtml = (rows: Rows) =>
     .map((r, i) => `<tr>${r.map((c) => (i === 0 ? `<th>${escape(guard(c))}</th>` : `<td>${escape(guard(c))}</td>`)).join("")}</tr>`)
     .join("")}</table>`;
 
+function copyByEvent(text: string, html?: string): void {
+  const onCopy = (e: ClipboardEvent) => {
+    e.preventDefault();
+    e.clipboardData?.setData("text/plain", text);
+    if (html) e.clipboardData?.setData("text/html", html);
+  };
+  document.addEventListener("copy", onCopy);
+  const copied = document.execCommand("copy");
+  document.removeEventListener("copy", onCopy);
+  if (!copied) throw new Error("Copy was blocked");
+}
+
 export async function copy(text: string, html?: string): Promise<void> {
+  // Browsers offer the clipboard API only on localhost and https, not on http://<ip>.
+  if (!navigator.clipboard) return copyByEvent(text, html);
   if (html && typeof ClipboardItem !== "undefined") {
     await navigator.clipboard.write([
       new ClipboardItem({

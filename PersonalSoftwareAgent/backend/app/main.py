@@ -10,10 +10,11 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import JSONResponse, StreamingResponse
 from pydantic import BaseModel, Field, field_validator, model_validator
-from starlette.middleware.trustedhost import TrustedHostMiddleware
+from fastapi.staticfiles import StaticFiles
 
+from .access import Access
 from .claude_agent import ClaudeAnswer, ClaudeError, ask_claude, stream_claude
-from .config import Settings, get_settings
+from .config import FRONTEND_DIST, Settings, get_settings
 from .editor import open_in_editor
 from .git_info import GitError, list_refs, release_changes
 from .repo import (
@@ -38,16 +39,7 @@ app.add_middleware(
 )
 
 
-# This Mac only: refuse other host names (DNS rebinding) and requests sent by other websites.
-app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1", "localhost", "testserver"])
-
-
-@app.middleware("http")
-async def same_site_only(request: Request, call_next):
-    origin = request.headers.get("origin")
-    if origin and origin not in settings.cors_origin_list:
-        return error_response(403, "forbidden_origin", "Requests from this site are not allowed.")
-    return await call_next(request)
+Access(lambda: settings).install(app)
 
 
 PlatformName = Literal["ios", "android", "web", "msite"]
@@ -258,3 +250,7 @@ async def unhandled(request: Request, exc: Exception):
     logger.exception("unhandled error on %s", request.url.path)
     return error_response(500, "internal_error", "The agent hit an unexpected error. Check the backend log.")
 
+
+# The built dashboard, for other devices. Last, so it never hides an API route.
+if FRONTEND_DIST.is_dir():
+    app.mount("/", StaticFiles(directory=FRONTEND_DIST, html=True), name="dashboard")

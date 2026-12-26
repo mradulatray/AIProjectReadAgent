@@ -10,6 +10,7 @@ backend_up()  { curl -s -o /dev/null --max-time 5 "$API"; }
 alive()       { kill -0 "$(cat "runtime/$1.pid" 2>/dev/null)" 2>/dev/null; }
 fail() {
   echo "✗ $1"
+  [[ -n "$lock" ]] && zsystem flock -u $lock   # let a new start try again while this window waits
   read -r "?Press Enter to close"
   exit 1
 }
@@ -18,6 +19,20 @@ if frontend_up && backend_up; then
   echo "Already running - opening $URL"
   open "$URL"
   exit 0
+fi
+
+# Only one start at a time: a second one would take the first one's port and stop it.
+# The lock is released by itself when this window closes.
+zmodload zsh/system
+mkdir -p runtime && : >> runtime/start.lock
+if ! zsystem flock -t 0 -f lock runtime/start.lock 2>/dev/null; then
+  lock=""
+  echo "Already starting in another window - waiting for it..."
+  for _ in {1..60}; do
+    sleep 1
+    if frontend_up && backend_up; then open "$URL"; exit 0; fi
+  done
+  fail "The other window did not get ready. Close it and try again."
 fi
 
 # A pid file left over from a crash or reboot can point at an unrelated process.

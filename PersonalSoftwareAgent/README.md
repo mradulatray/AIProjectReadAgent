@@ -136,7 +136,13 @@ Each tool is a short form that runs a prepared, read-only task on the selected p
 
 ### Access
 
-The dashboard and backend listen on this Mac only, and the backend refuses requests from other websites. There is no login, so do not expose the ports to a network.
+By default only this Mac can open the dashboard, without a login. The backend refuses requests from other websites.
+
+To let other devices on the same network in, set `NETWORK_PASSWORD` in `.env` (at least 10 characters) and restart. They open `http://<this Mac's name>.local:8000` or `http://<IP>:8000` and log in with that password. The `.local` name stays the same when the IP changes. Clear the setting and restart to close it again.
+- Only the built dashboard is served on the network; the Vite dev server (5173) stays on this Mac.
+- Five wrong passwords lock a device out for 15 minutes. A login lasts 12 hours, or until the agent restarts.
+- Files can be opened in an editor only from this Mac.
+- Traffic is plain HTTP, so use it only on a trusted network. Every question uses the Claude login of this Mac: see "Personal use only" at the top.
 
 ### History
 

@@ -5,8 +5,12 @@ from pathlib import Path
 
 import pytest
 
-from app import main
+from app import access, main
 from app.config import Settings
+
+# TestClient acts as this Mac unless a test passes client=(ip, port).
+access.LOCAL_CLIENTS.add("testclient")
+access.LOCAL_HOSTS.add("testserver")
 
 # The fixture template lives in the agent project, so tests run against a copy
 # outside it. The agent refuses to read a repo that overlaps its own folder.
