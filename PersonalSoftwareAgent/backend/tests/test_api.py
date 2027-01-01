@@ -133,3 +133,13 @@ def test_claude_failures_map_to_502(client, monkeypatch, fake_kwargs, code):
 
 def test_unknown_route_404(client):
     assert client.get("/api/does-not-exist").status_code == 404
+
+
+def test_sources_list_becomes_citations_only(client, fake):
+    result = json.loads(fake.stdout)
+    result["result"] = "CONFIDENCE: 95\nLogin calls the auth API.\n\nSOURCES:\n- `Sources/Auth/LoginService.swift:10-24`"
+    fake.stdout = json.dumps(result)
+    body = client.post("/api/chat", json={"question": "How does login work?"}).json()
+    assert body["answer"] == "Login calls the auth API."
+    assert body["verified"] is True
+    assert [c["path"] for c in body["citations"]] == ["Sources/Auth/LoginService.swift"]

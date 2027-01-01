@@ -155,8 +155,8 @@ export function Message({ message, onRunAgain }: { message: MessageType; onRunAg
         {r && r.status !== "needs_clarification" && (
           <div className={`badge ${r.verified ? "verified" : "unverified"}`}>
             {r.verified
-              ? `Verified: ${r.citations.length} code reference${r.citations.length === 1 ? "" : "s"}`
-              : "No file references in this answer"}
+              ? `Backed by ${r.citations.length} code reference${r.citations.length === 1 ? "" : "s"}`
+              : "No code references for this answer"}
           </div>
         )}
         <div className="markdown">
@@ -165,12 +165,15 @@ export function Message({ message, onRunAgain }: { message: MessageType; onRunAg
           </ReactMarkdown>
         </div>
         {r && r.citations.length > 0 && (
-          <div className="citations" aria-label="Source references">
-            {r.citations.map((c) => {
-              const ref = `${reference(c)}-${c.end_line}`;
-              return <OpenFile key={ref} citation={c} label={ref} className="citation" />;
-            })}
-          </div>
+          <details className="sources">
+            <summary>Sources ({r.citations.length})</summary>
+            <div className="citations">
+              {r.citations.map((c) => {
+                const ref = `${reference(c)}-${c.end_line}`;
+                return <OpenFile key={ref} citation={c} label={ref} className="citation" />;
+              })}
+            </div>
+          </details>
         )}
         {r && (
           <div className="answer-foot">

@@ -307,13 +307,24 @@ textarea {
   overflow-x: auto;
 }
 
+.sources {
+  margin-top: 12px;
+  padding-top: 10px;
+  border-top: 1px solid var(--border);
+}
+
+.sources summary {
+  width: fit-content;
+  font-size: 0.8rem;
+  color: var(--muted);
+  cursor: pointer;
+}
+
 .citations {
   display: flex;
   flex-wrap: wrap;
   gap: 6px;
-  margin-top: 12px;
-  padding-top: 10px;
-  border-top: 1px solid var(--border);
+  margin-top: 8px;
 }
 
 .citation {

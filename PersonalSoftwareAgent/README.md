@@ -12,8 +12,8 @@ A local web app that answers questions about an existing iOS repository. Each qu
    - **Read**: open a file
    - **Grep**: search file contents
    - **Glob**: find files by name
-4. Claude writes an answer in Markdown and cites code as `path/File.swift:LINE`.
-5. The backend checks each cited path. Only paths to real files in the repo (not secrets or excluded folders) are shown as references.
+4. Claude writes a plain-language answer in Markdown and ends with a separate list of code references (`path/File.swift:LINE`). The backend removes that list from the answer text. Paths appear in the answer itself only when you ask for files or locations.
+5. The backend checks each cited path. Only paths to real files in the repo (not secrets or excluded folders) are shown, under the collapsed "Sources" section.
 
 Follow-up questions continue the same Claude session. "New conversation" starts a fresh one.
 
@@ -200,6 +200,6 @@ Don't share this version. To let teammates use one shared agent:
 
 ## Limitations
 
-- Answers depend on Claude finding the right code. Ask it to cite files, and check the references it gives.
+- Answers depend on Claude finding the right code. Open "Sources" to check the references.
 - Conversation history lives in the browser tab and the CLI session. Reloading the page starts over.
 - Citation checking only accepts paths without spaces.

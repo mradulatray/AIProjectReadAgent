@@ -36,8 +36,10 @@ CITE_EXAMPLES = {"ios": "File.swift", "android": "File.kt", "web": "file.ts", "m
 COMMON_PROMPT = """You have read-only access: you can read and search files, but you cannot edit files or run commands. Never claim to have changed anything.
 Explore the code before answering. Base every statement on code you actually read; if you could not find something, say so instead of guessing.
 Write the answer in Markdown for a developer. If the user asks for a format, such as a table, use it; when comparing platforms in a table, include a platform column or one column per platform.
-ANSWER QUALITY: relevance and accuracy matter more than brevity. Answer exactly what was asked, starting with the direct answer. Then include every detail that is needed to fully and correctly answer it (the relevant files, functions, flow steps, conditions, and short code excerpts), and nothing unrelated. Do not pad: no preamble, no recap, no generic background, no speculation. Trace the real code path end to end and verify each claim in the code before stating it; cite each claim with `path:line`. If something is unclear or not found, say so rather than guessing.
-Always write each cited path in full, from the repository root. Never shorten it to a folder name or write it relative to another file.
+ANSWER QUALITY: relevance and accuracy matter more than brevity. Answer exactly what was asked, starting with the direct answer. Then include every detail that is needed to fully and correctly answer it (the behaviour, flow steps, conditions and values, with a short code excerpt only when it helps), and nothing unrelated. Do not pad: no preamble, no recap, no generic background, no speculation. Trace the real code path end to end and verify each claim in the code before stating it. If something is unclear or not found, say so rather than guessing.
+READABILITY: explain in plain words, using short paragraphs, bullets or a table. Keep file paths and line numbers out of the answer text; name a screen, class or function when that helps. Exception: when the user asks for files, locations or code references (for example "where is X", or a requested table with a code column), put those references in the answer itself.
+SOURCES (mandatory for every answer): after the answer, write a line that is exactly `SOURCES:`, then a bullet list of the code references that support it, one per line, most important first, and nothing after it. The app shows this list separately, so never mention it in the answer.
+Write each path in full, from the repository root. Never shorten it to a folder name or write it relative to another file.
 
 CONFIDENCE PROTOCOL (mandatory). The very first line of every reply must be exactly `CONFIDENCE: <0-100>`, your honest confidence that you can answer the user's question correctly and completely.
 - The user has already chosen the platforms in the app: {platforms}. Never ask which platform they mean. Unless the question itself names fewer, cover every one of them, and say so if one has no matching code.
@@ -91,6 +93,15 @@ def parse_confidence(text: str, threshold: int):
         return text.strip(), None, False
     confidence = min(100, int(match.group(1)))
     return text[match.end():].strip(), confidence, confidence < threshold
+
+
+# The closing `SOURCES:` list. Every line after the marker must be a list item, so real answer text is never cut off.
+SOURCES_PATTERN = re.compile(r"(?:^|\n)[ \t]*(?:#+[ \t]*)?\**SOURCES:?\**:?[ \t]*(?:\n[ \t]*(?:[-*][ \t]+[^\n]*)?)*\Z")
+
+
+def strip_sources(text: str) -> str:
+    """Remove the closing `SOURCES:` list; its references are returned as citations instead."""
+    return SOURCES_PATTERN.sub("", text).strip()
 
 
 class ClaudeError(Exception):
@@ -198,7 +209,7 @@ def _to_answer(result: dict, repos: List[RepoInfo], settings: Settings) -> Claud
     raw = str(result.get("result") or "").strip()
     text, confidence, needs_clarification = parse_confidence(raw, settings.confidence_threshold)
     return ClaudeAnswer(
-        text=text,
+        text=text if needs_clarification else strip_sources(text) or text,
         confidence=confidence,
         needs_clarification=needs_clarification,
         session_id=result.get("session_id"),
