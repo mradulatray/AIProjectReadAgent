@@ -124,7 +124,7 @@ The start page has question templates (`[brackets]` mark the part to fill in; yo
 Each tool is a short form that runs a prepared, read-only task on the selected platforms (`backend/app/tasks.py`):
 - **UBA tracking audit**, **Platform gap report**, **Change impact check**, **Requirement to plan**, **Bug investigator** (paste a Jira ticket or crash log), **Test case generator**.
 - **Merge request review** takes a branch (compared with the default branch, or the one you enter) or a GitLab merge request link, and reports risks, affected screens and missing tests. A branch needs no setup, but fetch it first. A link needs `GITLAB_URL` and `GITLAB_TOKEN`.
-- **Flow diagram** draws a flow from the code, one column per platform, followed by a table of steps. The diagram can be downloaded as SVG.
+- **Flow diagram** draws a flow from the code, one column per platform, followed by a table of steps. Tap the diagram to open it in full screen: scroll or drag sideways to compare platforms, and zoom with the − / + buttons or keys, a trackpad pinch, or Cmd + scroll. The diagram can be downloaded as SVG.
 - **Release check** compares two branches or tags of one platform. The backend runs read-only `git log` and `git diff`, leaves out secret and generated files, and gives Claude the result. Very large releases are cut short, and the report says so.
 
 **Jira**: in Requirement to plan, Bug investigator and Test case generator, enter just a ticket ID (`APP-123`) or its link. The backend fetches the ticket, its acceptance criteria and its latest 10 comments, and passes them to Claude. This needs `JIRA_URL`, `JIRA_TOKEN` and, for Jira Cloud, `JIRA_EMAIL`. Without them, paste the text.

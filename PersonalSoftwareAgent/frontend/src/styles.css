@@ -550,3 +550,13 @@ textarea {
 .schedule .schedule-error { color: var(--bad); }
 .tool-weekly { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; font-size: 0.85rem; }
 .tool-weekly select { padding: 4px 6px; font: inherit; color: inherit; background: var(--surface); border: 1px solid var(--border); border-radius: 6px; }
+.diagram-open { display: block; min-width: 100%; padding: 0; border: 0; background: none; cursor: zoom-in; }
+.viewer { width: 100vw; height: 100vh; height: 100dvh; max-width: none; max-height: none; margin: 0; padding: 0; border: 0; background: var(--bg, Canvas); color: inherit; }
+.viewer[open] { display: flex; flex-direction: column; }
+.viewer-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 10px 16px; background: var(--surface); border-bottom: 1px solid var(--border); }
+.viewer-zoom { min-width: 3.5em; text-align: center; font-variant-numeric: tabular-nums; }
+.viewer-close { margin-left: auto; }
+.viewer-area { flex: 1; min-height: 0; display: flex; overflow: auto; overscroll-behavior: contain; cursor: grab; }
+.viewer-area:active { cursor: grabbing; }
+.viewer-area img { flex: none; margin: auto; max-width: none; border: 24px solid transparent; box-sizing: content-box; user-select: none; }
+.viewer-area:focus { outline: none; }
