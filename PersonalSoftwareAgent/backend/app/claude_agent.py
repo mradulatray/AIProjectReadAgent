@@ -50,6 +50,14 @@ CONFIDENCE PROTOCOL (mandatory). The very first line of every reply must be exac
 - When the user replies to your clarifying questions, re-explore if needed and then give the accurate answer (it should now be {threshold}+ confidence; only ask again if something essential is still missing)."""
 
 
+SPOKEN_PROMPT = """
+SPOKEN REPLY: the user is talking to you and this reply will be read aloud. This overrides the formatting and level of detail asked for above; accuracy, the CONFIDENCE line and the closing SOURCES list still apply.
+- Reply in 2 to 5 short, natural sentences, the direct answer first. Use no headings, lists, tables, code or file paths, unless the user explicitly asks to see them.
+- If important detail is left out, offer it in one short closing question.
+- The question comes from speech recognition, so read misheard words by their sound and context (for example "you be a events" means UBA events).
+- If you must ask for clarification, ask one short question as a plain sentence, not a list."""
+
+
 def build_system_prompt(repos: List[RepoInfo], threshold: int = 80) -> str:
     selected = ", ".join(PLATFORM_NAMES[r.platform] for r in repos)
     common = COMMON_PROMPT.replace("{threshold}", str(threshold)).replace("{platforms}", selected)
@@ -130,7 +138,8 @@ def _permission_settings() -> str:
 
 
 def build_command(
-    settings: Settings, session_id: Optional[str], repos: List[RepoInfo], fast: bool = False, stream: bool = False
+    settings: Settings, session_id: Optional[str], repos: List[RepoInfo], fast: bool = False, stream: bool = False,
+    spoken: bool = False,
 ) -> List[str]:
     cmd = [
         settings.claude_bin,
@@ -142,7 +151,7 @@ def build_command(
         "--permission-mode", "dontAsk",
         "--strict-mcp-config",
         "--settings", _permission_settings(),
-        "--append-system-prompt", build_system_prompt(repos, settings.confidence_threshold),
+        "--append-system-prompt", build_system_prompt(repos, settings.confidence_threshold) + (SPOKEN_PROMPT if spoken else ""),
     ]
     # The first repo is the working directory; any others are added as readable folders.
     for extra in repos[1:]:
@@ -158,12 +167,12 @@ def build_command(
 
 
 def ask_claude(repos: List[RepoInfo], question: str, settings: Settings, session_id: Optional[str] = None,
-               fast: bool = False, timeout: Optional[int] = None) -> ClaudeAnswer:
+               fast: bool = False, timeout: Optional[int] = None, spoken: bool = False) -> ClaudeAnswer:
     timeout = timeout or settings.claude_timeout_seconds
     # The question goes in on stdin, never as an argument, so it cannot be read as a CLI flag.
     try:
         proc = subprocess.run(
-            build_command(settings, session_id, repos, fast),
+            build_command(settings, session_id, repos, fast, spoken=spoken),
             input=question,
             cwd=str(repos[0].root),
             capture_output=True,
@@ -249,7 +258,7 @@ def _kill(proc: asyncio.subprocess.Process) -> None:
 
 async def stream_claude(
     repos: List[RepoInfo], question: str, settings: Settings, session_id: Optional[str], fast: bool, timeout: int,
-    disconnected: Callable[[], Awaitable[bool]],
+    disconnected: Callable[[], Awaitable[bool]], spoken: bool = False,
 ) -> AsyncIterator[Union[str, ClaudeAnswer]]:
     """Like ask_claude, but yields progress lines before the final answer.
 
@@ -260,7 +269,7 @@ async def stream_claude(
         stdin.seek(0)
         try:
             proc = await asyncio.create_subprocess_exec(
-                *build_command(settings, session_id, repos, fast, stream=True),
+                *build_command(settings, session_id, repos, fast, stream=True, spoken=spoken),
                 stdin=stdin, stdout=asyncio.subprocess.PIPE, stderr=stderr,
                 cwd=str(repos[0].root), start_new_session=True, limit=32 * 1024 * 1024,
             )

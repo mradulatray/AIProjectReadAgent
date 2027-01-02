@@ -163,16 +163,27 @@ The **History** panel lists past conversations (up to 100). Click one to reopen 
 | `CORS_ORIGINS` | localhost:5173 | Allowed frontend origins |
 | `LOG_LEVEL` | INFO | Backend log level |
 
+## Voice conversation
+
+Click **Voice** next to Send, allow the microphone, and talk. The question is sent when you pause, the reply is read aloud, and then it listens again. **Interrupt** cuts a reply short, **End voice** turns it off. Everything also appears in the chat.
+
+- **Voice and speed**: choose them in the voice bar; a sample plays when you are not in the middle of a question. The app starts with the English voice set in System Settings > Accessibility > Spoken Content (Read & Speak on newer macOS), including Siri voices such as Aman. More voices can be downloaded there under Manage Voices.
+- Voice uses Fast mode and asks for short spoken answers. Claude still reads the code first, so a reply takes a while.
+- It works in Chrome and Safari on this Mac (`http://localhost:5173`), not in Brave. Browsers block the microphone on the plain `http://` network address.
+- Your speech is recognised on the device when the browser has its speech model installed (Chrome is asked to download it in the background). Otherwise the app asks before using the browser maker's online speech service. Replies are read by this Mac with the macOS `say` command, not by an online service.
+
 ## API
 
 - `GET /api/health`: repo state, Claude CLI version.
 - `POST /api/chat` with `{"question": "...", "platforms": ["ios", "android"], "session_id": "<optional, from the previous answer>"}`. It returns `answer` (Markdown), `citations`, `verified` (true when at least one citation was checked) and `session_id`.
-- `POST /api/chat/stream`: same body, answered as one JSON object per line (`progress`, then `done` or `error`). Both also accept `mode` (`fast` or `detailed`), and `task` with `inputs` instead of `question`.
+- `POST /api/chat/stream`: same body, answered as one JSON object per line (`progress`, then `done` or `error`). Both also accept `mode` (`fast` or `detailed`), `spoken` (true for a short answer to read aloud), and `task` with `inputs` instead of `question`.
+- `GET /api/voices`, `POST /api/speak` with `{"text": "...", "voice": "Aman", "speed": 1}` (returns WAV audio).
 - `GET /api/tasks`, `GET /api/refs?platform=ios`, `POST /api/open`.
 
 Errors use `{"error": {"code": "...", "message": "..."}}`. Codes:
 - `repo_unavailable` (503)
 - `claude_unavailable`, `claude_timeout`, `claude_failed`, `session_expired` (502)
+- `speech_failed` (502)
 - validation errors (422)
 - `internal_error` (500)
 

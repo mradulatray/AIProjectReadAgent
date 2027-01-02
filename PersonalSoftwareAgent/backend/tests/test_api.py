@@ -143,3 +143,10 @@ def test_sources_list_becomes_citations_only(client, fake):
     assert body["answer"] == "Login calls the auth API."
     assert body["verified"] is True
     assert [c["path"] for c in body["citations"]] == ["Sources/Auth/LoginService.swift"]
+
+
+def test_spoken_questions_ask_for_a_reply_to_read_aloud(client, fake):
+    client.post("/api/chat", json={"question": "How does login work?"})
+    client.post("/api/chat", json={"question": "How does login work?", "spoken": True})
+    prompts = [cmd[cmd.index("--append-system-prompt") + 1] for cmd, _ in fake.calls]
+    assert ["SPOKEN REPLY" in p for p in prompts] == [False, True]

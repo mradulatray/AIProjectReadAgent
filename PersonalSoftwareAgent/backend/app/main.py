@@ -8,7 +8,7 @@ from typing import Dict, List, Literal, Optional, Tuple
 from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.concurrency import run_in_threadpool
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import JSONResponse, Response, StreamingResponse
 from pydantic import BaseModel, Field, field_validator, model_validator
 from fastapi.staticfiles import StaticFiles
 
@@ -20,6 +20,7 @@ from .git_info import GitError, list_refs, release_changes
 from .repo import (
     PLATFORMS, RepoError, RepoInfo, _platform_settings, resolve_inside_repo, resolve_repos, validate_repo,
 )
+from .speech import SpeechError, list_voices, synthesize
 from .tasks import TASKS, TaskError, build_task_prompt, list_tasks
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
@@ -51,6 +52,12 @@ class OpenRequest(BaseModel):
     line: int = Field(default=1, ge=1, le=10_000_000)
 
 
+class SpeakRequest(BaseModel):
+    text: str = Field(min_length=1, max_length=2000)
+    voice: str = Field(default="", max_length=100)
+    speed: float = Field(default=1, ge=0.5, le=2)
+
+
 class ChatRequest(BaseModel):
     # Either a question, or a tool (`task`) with its form values (`inputs`).
     question: Optional[str] = Field(default=None, min_length=1, max_length=2000)
@@ -59,6 +66,8 @@ class ChatRequest(BaseModel):
     # An earlier answer of the same tool, to report what changed since.
     previous_report: Optional[str] = Field(default=None, max_length=100_000)
     mode: Literal["fast", "detailed"] = "detailed"
+    # The answer will be read aloud: keep it short and free of formatting.
+    spoken: bool = False
     # Returned by the previous answer; lets Claude continue the same conversation.
     session_id: Optional[str] = None
     # Which codebase to read. "all" uses every configured repo; "both" is the older name for it.
@@ -163,6 +172,22 @@ def open_file(body: OpenRequest):
     return {"opened": True}
 
 
+@app.get("/api/voices")
+def voices():
+    try:
+        return {"voices": list_voices()}
+    except SpeechError as exc:
+        return error_response(502, "speech_failed", str(exc))
+
+
+@app.post("/api/speak")
+def speak(body: SpeakRequest):
+    try:
+        return Response(synthesize(body.text, body.voice, body.speed), media_type="audio/wav")
+    except SpeechError as exc:
+        return error_response(502, "speech_failed", str(exc))
+
+
 def _prepare(body: ChatRequest) -> Tuple[List[RepoInfo], str, int]:
     """Return (repos, prompt, timeout) for a question or a tool."""
     repos = resolve_repos(settings, body.platforms or body.platform)
@@ -213,7 +238,7 @@ def chat(body: ChatRequest):
     except (RepoError, TaskError, GitError) as exc:
         return _prepare_error(exc)
     try:
-        result = ask_claude(repos, prompt, settings, body.session_id, body.mode == "fast", timeout)
+        result = ask_claude(repos, prompt, settings, body.session_id, body.mode == "fast", timeout, body.spoken)
     except ClaudeError as exc:
         return error_response(502, exc.code, exc.message)
     return _payload(result, repos, body)
@@ -230,7 +255,7 @@ async def chat_stream(body: ChatRequest, request: Request):
     async def lines():
         try:
             async for item in stream_claude(
-                repos, prompt, settings, body.session_id, body.mode == "fast", timeout, request.is_disconnected
+                repos, prompt, settings, body.session_id, body.mode == "fast", timeout, request.is_disconnected, body.spoken
             ):
                 if isinstance(item, str):
                     yield json.dumps({"type": "progress", "text": item}) + "\n"

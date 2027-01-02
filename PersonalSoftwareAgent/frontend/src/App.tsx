@@ -4,9 +4,11 @@ import { History } from "./components/History";
 import { duration, Message as MessageView } from "./components/Message";
 import { Templates } from "./components/Templates";
 import { Tools } from "./components/Tools";
+import { VoiceBar } from "./components/VoiceBar";
 import { clearHistory, deleteConversation, loadHistory, onHistoryChange, saveConversation, togglePin } from "./history";
 import { readStored, writeStored } from "./storage";
 import type { Conversation, HealthResponse, Message, Mode, RepoPlatform, RepoState, Task, TaskRun } from "./types";
+import { VOICE_OFF, VoiceConversation, type VoiceView } from "./voice";
 
 const REPO_PLATFORMS: RepoPlatform[] = ["ios", "android", "web", "msite"];
 const LABELS: Record<RepoPlatform, string> = { ios: "iOS", android: "Android", web: "Web", msite: "M Site" };
@@ -38,6 +40,8 @@ export default function App() {
   const [mode, setMode] = useState<Mode>(() => (readStored<Mode>(MODE_KEY, "detailed") === "fast" ? "fast" : "detailed"));
   const [progress, setProgress] = useState<string[]>([]);
   const [elapsed, setElapsed] = useState(0);
+  const [voiceView, setVoiceView] = useState<VoiceView>(VOICE_OFF);
+  const voice = useRef<VoiceConversation | null>(null);
   const abort = useRef<AbortController | null>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const nextId = useRef(1);
@@ -62,9 +66,17 @@ export default function App() {
     endRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
   }, [messages, busy]);
 
-  // Runs a question, or a tool, and saves the conversation as it goes.
-  async function run(text: string, body: Pick<AskBody, "question" | "task" | "inputs" | "previous_report">, fresh = false, task?: TaskRun) {
-    if (busy) return;
+  // Never leave the microphone or the speech running after the page is gone.
+  useEffect(() => () => voice.current?.stop(), []);
+
+  // A typed question or a tool takes over while voice is listening or reading aloud.
+  useEffect(() => {
+    if (busy && (voiceView.state === "listening" || voiceView.state === "speaking")) voice.current?.pause("Paused while the other question runs.");
+  }, [busy, voiceView.state]);
+
+  // Runs a question, or a tool, and saves the conversation as it goes. Returns the answer, or null if there is none.
+  async function run(text: string, body: Pick<AskBody, "question" | "task" | "inputs" | "previous_report" | "spoken">, fresh = false, task?: TaskRun): Promise<string | null> {
+    if (busy) return null;
     const session = fresh ? null : sessionId;
     const id = (fresh ? null : conversationId) ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`;
     const asked: Message[] = [...(fresh ? [] : messages), { id: nextId.current++, role: "user", text }];
@@ -87,18 +99,20 @@ export default function App() {
     abort.current = controller;
     try {
       const response = await ask(
-        { ...body, session_id: session, platforms: selected, mode },
+        { ...body, session_id: session, platforms: selected, mode: body.spoken ? "fast" : mode },
         (line) => setProgress((p) => [...p.slice(-3), line]),
         controller.signal,
       );
       const next = response.session_id ?? session;
       setSessionId(next);
       save([...asked, { id: nextId.current++, role: "agent", text: response.answer, response, seconds: seconds(), task }], next);
+      return response.answer;
     } catch (e) {
       const message = controller.signal.aborted
         ? "You stopped this question."
         : e instanceof ApiError ? e.message : "Unexpected error. Check the backend log.";
       save([...asked, { id: nextId.current++, role: "agent", text: "", error: message }], session);
+      return null;
     } finally {
       clearInterval(timer);
       setBusy(false);
@@ -108,6 +122,18 @@ export default function App() {
   function send(question: string) {
     const q = question.trim();
     if (q) void run(q, { question: q });
+  }
+
+  // The voice loop outlives a render, so it always calls the latest version of this.
+  const askSpoken = useRef<(q: string) => Promise<string | null>>(async () => null);
+  askSpoken.current = (q) => {
+    const question = q.slice(0, MAX_CHARS);
+    return run(question, { question, spoken: true });
+  };
+
+  function startVoice() {
+    voice.current ??= new VoiceConversation((q) => askSpoken.current(q), setVoiceView);
+    void voice.current.start();
   }
 
   function runTask(task: TaskRun, previous?: string) {
@@ -277,6 +303,16 @@ export default function App() {
       </main>
 
       <form className="composer" onSubmit={onSubmit}>
+        {voiceView.state !== "off" && (
+          <VoiceBar
+            view={voiceView}
+            busy={busy}
+            onListen={() => voice.current?.listen()}
+            onContinue={startVoice}
+            onEnd={() => voice.current?.stop()}
+            onVoiceChange={() => void voice.current?.preview(voiceView.state)}
+          />
+        )}
         <textarea
           ref={inputRef}
           value={input}
@@ -309,6 +345,17 @@ export default function App() {
               </button>
             ))}
           </div>
+          {voiceView.state === "off" && (
+            <button
+              type="button"
+              className="ghost"
+              title="Talk with the agent hands-free. Voice uses Fast mode and gives short spoken answers."
+              onClick={startVoice}
+              disabled={busy || !repoReady}
+            >
+              Voice
+            </button>
+          )}
           <button type="submit" className="send" disabled={busy || !repoReady || !input.trim()}>
             {busy ? "Working…" : "Send"}
           </button>

@@ -31,6 +31,12 @@ export const getHealth = () => get<HealthResponse>("/api/health");
 export const getTasks = async () => (await get<{ tasks: Task[] }>("/api/tasks")).tasks;
 export const getRefs = async (p: RepoPlatform) => (await get<{ refs: string[] }>(`/api/refs?platform=${p}`)).refs;
 
+export interface Voice { name: string; lang: string }
+/** Voices of the Mac that runs the backend, the default one first. */
+export const getVoices = async () => (await get<{ voices: Voice[] }>("/api/voices")).voices;
+export const getSpeech = async (text: string, voice: string, speed: number, signal: AbortSignal) =>
+  (await send("/api/speak", { method: "POST", body: JSON.stringify({ text, voice, speed }), signal })).arrayBuffer();
+
 export const openFile = (platform: RepoPlatform, path: string, line: number) =>
   send("/api/open", { method: "POST", body: JSON.stringify({ platform, path, line }) });
 
@@ -39,6 +45,7 @@ export interface AskBody {
   task?: string;
   inputs?: Record<string, string>;
   previous_report?: string;
+  spoken?: boolean; // the answer will be read aloud
   session_id: string | null;
   platforms: RepoPlatform[];
   mode: Mode;
