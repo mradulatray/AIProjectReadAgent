@@ -20,7 +20,7 @@ from .config import Settings
 
 LOCAL_CLIENTS = {"127.0.0.1", "::1"}
 LOCAL_HOSTS = {"127.0.0.1", "localhost"}
-LOCAL_ONLY_PATHS = {"/api/open"}  # acts on this Mac's screen
+LOCAL_ONLY_PATHS = ("/api/open", "/api/schedules")  # acts on this Mac's screen; shows the owner's saved reports
 COOKIE = "agent_session"
 # Only a plain name or IPv4 address with an optional port. Anything else in the Host header is an attack.
 HOST = re.compile(r"([A-Za-z0-9.-]+)(?::\d{1,5})?")
@@ -80,14 +80,17 @@ class Access:
                 if path.startswith("/api/"):
                     return _error(401, "login_required", "Please log in again.")
                 return RedirectResponse("/login", status_code=303)
-            if path in LOCAL_ONLY_PATHS:
-                return _error(403, "local_only", "Files can only be opened on the Mac that runs the agent.")
+            if any(path == p or path.startswith(p + "/") for p in LOCAL_ONLY_PATHS):
+                return _error(403, "local_only", "This works only on the Mac that runs the agent.")
         response = await call_next(request)
         response.headers["X-Frame-Options"] = "DENY"
         response.headers["X-Content-Type-Options"] = "nosniff"
         # "no-referrer" would make browsers send the login form with "Origin: null", which is refused.
         response.headers["Referrer-Policy"] = "same-origin"
         response.headers["Content-Security-Policy"] = CONTENT_POLICY
+        if response.headers.get("content-type", "").startswith("text/html"):
+            # Otherwise a browser can keep using the page of an older version, which does not understand newer answers.
+            response.headers.setdefault("Cache-Control", "no-cache")
         return response
 
     @staticmethod

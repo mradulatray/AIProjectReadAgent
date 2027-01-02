@@ -11,7 +11,7 @@ from typing import Dict, List
 SAY = "/usr/bin/say"
 DEFAULTS = "/usr/bin/defaults"
 WORDS_PER_MINUTE = 175
-VOICE_LINE = re.compile(r"^(.+?)\s+(en_[A-Z]{2})\s+#", re.MULTILINE)
+VOICE_LINE = re.compile(r"^(.+?)\s+((?:en|hi)_[A-Z]{2})\s+#", re.MULTILINE)
 LANGUAGE_SUFFIX = re.compile(r" \(English \(.+\)\)$")
 SYSTEM_VOICE = re.compile(r'\ben[\w-]*"?,\s*\{.*?voiceId = "?([\w.-]+)', re.DOTALL)
 # Used when the voice chosen in System Settings is not available.
@@ -40,8 +40,8 @@ def _system_voice() -> str:
     return match.group(1).rsplit(".", 1)[-1] if match else ""
 
 
-def list_voices() -> List[Dict[str, str]]:
-    """English voices, the default one first."""
+def list_voices(language: str = "en") -> List[Dict[str, str]]:
+    """Voices for English (`en`) or Hindi (`hi`), the default one first."""
     try:
         proc = subprocess.run([SAY, "-v", "?"], capture_output=True, text=True, timeout=15, check=False)
     except (OSError, subprocess.TimeoutExpired) as exc:
@@ -49,11 +49,11 @@ def list_voices() -> List[Dict[str, str]]:
     # macOS can list a Siri voice twice, and as "Aman" or "Aman (English (India))". `say` accepts the short name.
     found = {
         LANGUAGE_SUFFIX.sub("", name): lang.replace("_", "-")
-        for name, lang in VOICE_LINE.findall(proc.stdout) if not NOVELTY.match(name)
+        for name, lang in VOICE_LINE.findall(proc.stdout) if lang.startswith(language) and not NOVELTY.match(name)
     }
     voices = [{"name": name, "lang": lang} for name, lang in found.items()]
     if not voices:
-        raise SpeechError("No English voice is installed on this Mac.")
+        raise SpeechError(f"No {'Hindi' if language == 'hi' else 'English'} voice is installed on this Mac.")
     wanted = [name for name in (_system_voice(), *PREFERRED) if name]
 
     def rank(voice: Dict[str, str]) -> int:
@@ -62,9 +62,9 @@ def list_voices() -> List[Dict[str, str]]:
     return sorted(voices, key=rank)
 
 
-def synthesize(text: str, voice: str, speed: float) -> bytes:
+def synthesize(text: str, voice: str, speed: float, language: str = "en") -> bytes:
     """Return `text` as WAV audio. An unknown voice falls back to the default one."""
-    names = [v["name"] for v in list_voices()]
+    names = [v["name"] for v in list_voices(language)]
     name = voice if voice in names else names[0]
     # `[[...]]` holds commands for the speech engine; the text must not contain any.
     plain = text.replace("[[", " ").replace("]]", " ")

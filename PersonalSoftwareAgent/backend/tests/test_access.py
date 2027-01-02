@@ -93,3 +93,10 @@ def test_browser_protections_are_sent(network):
     headers = remote().get("/login").headers
     assert "default-src 'self'" in headers["content-security-policy"] and headers["x-frame-options"] == "DENY"
     assert headers["referrer-policy"] == "same-origin"  # no-referrer breaks the login form
+
+
+def test_pages_are_not_reused_after_an_update(client):
+    assert client.get("/login").headers["cache-control"] == "no-store"
+    from app.config import FRONTEND_DIST
+    if (FRONTEND_DIST / "index.html").is_file():
+        assert client.get("/").headers["cache-control"] == "no-cache"

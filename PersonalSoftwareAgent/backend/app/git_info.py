@@ -52,8 +52,25 @@ def _commit(repo: RepoInfo, ref: str) -> str:
         raise GitError(f"Branch or tag '{ref}' was not found in {repo.name}. Fetch it first if it is new.")
 
 
-def _cut(text: str, limit: int, what: str) -> str:
+def cut(text: str, limit: int, what: str) -> str:
     return text if len(text) <= limit else text[:limit] + f"\n[{what} cut short: {len(text) - limit} more characters not shown]"
+
+
+def default_branch(repo: RepoInfo) -> str:
+    try:
+        return _git(repo, "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD").strip()
+    except GitError:
+        return ""
+
+
+def project_path(repo: RepoInfo) -> str:
+    """`group/project` from the address of the origin remote, or an empty string."""
+    try:
+        url = _git(repo, "remote", "get-url", "origin").strip()
+    except GitError:
+        return ""
+    match = re.match(r"(?:[a-z+]+://[^/]+/|[^/:]+:)(.+?)(?:\.git)?/?$", url)
+    return match.group(1) if match else ""
 
 
 def release_changes(repo: RepoInfo, base: str, head: str, settings: Settings) -> str:
@@ -70,7 +87,7 @@ def release_changes(repo: RepoInfo, base: str, head: str, settings: Settings) ->
     if not diff.strip():
         raise GitError(f"No code changes found going from '{base}' to '{head}'. Check that the older version is first.")
     return (
-        f"COMMITS\n{_cut(log, MAX_LOG_CHARS, 'Commit list')}\n\n"
-        f"FILES CHANGED\n{_cut(stat, MAX_STAT_CHARS, 'File list')}\n\n"
-        f"DIFF\n{_cut(diff, MAX_DIFF_CHARS, 'Diff')}"
+        f"COMMITS\n{cut(log, MAX_LOG_CHARS, 'Commit list')}\n\n"
+        f"FILES CHANGED\n{cut(stat, MAX_STAT_CHARS, 'File list')}\n\n"
+        f"DIFF\n{cut(diff, MAX_DIFF_CHARS, 'Diff')}"
     )

@@ -75,7 +75,7 @@ def test_fast_mode_uses_fast_model(client, fake):
 
 def test_tasks_are_listed_without_prompts(client):
     tasks = client.get("/api/tasks").json()["tasks"]
-    assert [t["id"] for t in tasks] == list(TASKS) and len(tasks) == 7
+    assert [t["id"] for t in tasks] == list(TASKS) and len(tasks) == 9
     assert all("prompt" not in t and t["fields"] for t in tasks)
 
 

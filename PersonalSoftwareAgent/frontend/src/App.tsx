@@ -1,14 +1,16 @@
-import { FormEvent, useEffect, useRef, useState } from "react";
+import { ClipboardEvent, DragEvent, FormEvent, useEffect, useRef, useState } from "react";
 import { ApiError, ask, getHealth, getTasks, type AskBody } from "./api";
 import { History } from "./components/History";
-import { duration, Message as MessageView } from "./components/Message";
+import { duration, Markdown, Message as MessageView } from "./components/Message";
+import { Schedules } from "./components/Schedules";
 import { Templates } from "./components/Templates";
 import { Tools } from "./components/Tools";
 import { VoiceBar } from "./components/VoiceBar";
 import { clearHistory, deleteConversation, loadHistory, onHistoryChange, saveConversation, togglePin } from "./history";
+import { MAX_SCREENSHOTS, readScreenshot, type Screenshot } from "./images";
 import { readStored, writeStored } from "./storage";
-import type { Conversation, HealthResponse, Message, Mode, RepoPlatform, RepoState, Task, TaskRun } from "./types";
-import { VOICE_OFF, VoiceConversation, type VoiceView } from "./voice";
+import type { Conversation, HealthResponse, Message, Mode, RepoPlatform, RepoState, Schedule, Task, TaskRun } from "./types";
+import { VOICE_OFF, VoiceConversation, chosenLanguage, type VoiceView } from "./voice";
 
 const REPO_PLATFORMS: RepoPlatform[] = ["ios", "android", "web", "msite"];
 const LABELS: Record<RepoPlatform, string> = { ios: "iOS", android: "Android", web: "Web", msite: "M Site" };
@@ -22,6 +24,8 @@ const MAX_CHARS = 2000;
 
 // Matches the width in styles.css where the history panel covers the chat.
 const narrow = () => window.matchMedia("(max-width: 800px)").matches;
+
+const DRAFT_EVERY_MS = 100; // how often a growing answer is drawn again
 
 const MODE_KEY = "code-agent.mode.v1";
 
@@ -39,6 +43,11 @@ export default function App() {
   const [tasks, setTasks] = useState<Task[]>([]);
   const [mode, setMode] = useState<Mode>(() => (readStored<Mode>(MODE_KEY, "detailed") === "fast" ? "fast" : "detailed"));
   const [progress, setProgress] = useState<string[]>([]);
+  const [draft, setDraft] = useState(""); // the answer being written
+  const [screenshots, setScreenshots] = useState<Screenshot[]>([]);
+  const [imageError, setImageError] = useState<string | null>(null);
+  const [schedulesVersion, setSchedulesVersion] = useState(0);
+  const spokenRun = useRef(false); // the running question came from the voice conversation
   const [elapsed, setElapsed] = useState(0);
   const [voiceView, setVoiceView] = useState<VoiceView>(VOICE_OFF);
   const voice = useRef<VoiceConversation | null>(null);
@@ -46,6 +55,7 @@ export default function App() {
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const nextId = useRef(1);
   const endRef = useRef<HTMLDivElement>(null);
+  const fileRef = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
     getHealth()
@@ -62,24 +72,28 @@ export default function App() {
 
   useEffect(() => onHistoryChange(setHistory), []);
 
+  // Go to the end for a new question. A growing or finished answer is followed only by a reader who is at the end.
   useEffect(() => {
-    endRef.current?.scrollIntoView({ behavior: "smooth", block: "end" });
-  }, [messages, busy]);
+    const end = endRef.current;
+    if (!end) return;
+    const asked = busy && !draft;
+    if (asked || end.getBoundingClientRect().top < window.innerHeight + 200) end.scrollIntoView({ behavior: asked ? "smooth" : "auto", block: "end" });
+  }, [messages, busy, draft]);
 
   // Never leave the microphone or the speech running after the page is gone.
   useEffect(() => () => voice.current?.stop(), []);
 
   // A typed question or a tool takes over while voice is listening or reading aloud.
   useEffect(() => {
-    if (busy && (voiceView.state === "listening" || voiceView.state === "speaking")) voice.current?.pause("Paused while the other question runs.");
+    if (busy && !spokenRun.current && (voiceView.state === "listening" || voiceView.state === "speaking")) voice.current?.pause("Paused while the other question runs.");
   }, [busy, voiceView.state]);
 
   // Runs a question, or a tool, and saves the conversation as it goes. Returns the answer, or null if there is none.
-  async function run(text: string, body: Pick<AskBody, "question" | "task" | "inputs" | "previous_report" | "spoken">, fresh = false, task?: TaskRun): Promise<string | null> {
+  async function run(text: string, body: Pick<AskBody, "question" | "task" | "inputs" | "previous_report" | "spoken" | "language" | "images">, fresh = false, task?: TaskRun, extra: { thumbs?: string[]; onDraft?: (text: string) => void } = {}): Promise<string | null> {
     if (busy) return null;
     const session = fresh ? null : sessionId;
     const id = (fresh ? null : conversationId) ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`;
-    const asked: Message[] = [...(fresh ? [] : messages), { id: nextId.current++, role: "user", text }];
+    const asked: Message[] = [...(fresh ? [] : messages), { id: nextId.current++, role: "user", text, thumbs: extra.thumbs }];
     const save = (msgs: Message[], savedSession: string | null) => {
       setMessages(msgs);
       const title = msgs[0].text.replace(/\s+/g, " ").slice(0, 120);
@@ -90,17 +104,29 @@ export default function App() {
     save(asked, session);
     setInput("");
     setProgress([]);
+    setDraft("");
     setElapsed(0);
+    spokenRun.current = !!body.spoken;
     setBusy(true);
     const started = Date.now();
     const seconds = () => Math.round((Date.now() - started) / 1000);
     const timer = setInterval(() => setElapsed(seconds()), 1000);
     const controller = new AbortController();
     abort.current = controller;
+    let written = "";
+    let drawing: ReturnType<typeof setTimeout> | undefined;
+    const onDraft = (text: string) => {
+      written = text;
+      extra.onDraft?.(text);
+      drawing ??= setTimeout(() => {
+        drawing = undefined;
+        setDraft(written);
+      }, DRAFT_EVERY_MS);
+    };
     try {
       const response = await ask(
         { ...body, session_id: session, platforms: selected, mode: body.spoken ? "fast" : mode },
-        (line) => setProgress((p) => [...p.slice(-3), line]),
+        { onProgress: (line) => setProgress((p) => [...p.slice(-3), line]), onDraft },
         controller.signal,
       );
       const next = response.session_id ?? session;
@@ -111,28 +137,59 @@ export default function App() {
       const message = controller.signal.aborted
         ? "You stopped this question."
         : e instanceof ApiError ? e.message : "Unexpected error. Check the backend log.";
-      save([...asked, { id: nextId.current++, role: "agent", text: "", error: message }], session);
+      const partial: Message[] = written ? [{ id: nextId.current++, role: "agent", text: written }] : [];
+      save([...asked, ...partial, { id: nextId.current++, role: "agent", text: "", error: message }], session);
       return null;
     } finally {
       clearInterval(timer);
+      clearTimeout(drawing);
+      setDraft("");
       setBusy(false);
     }
   }
 
   function send(question: string) {
     const q = question.trim();
-    if (q) void run(q, { question: q });
+    if (!q || busy) return;
+    const images = screenshots.length ? { images: screenshots.map((s) => s.data) } : {};
+    void run(q, { question: q, ...images }, false, undefined, { thumbs: screenshots.length ? screenshots.map((s) => s.thumb) : undefined });
+    setScreenshots([]);
+  }
+
+  async function addScreenshots(files: Iterable<File>) {
+    const images = [...files].filter((f) => f.type.startsWith("image/"));
+    if (images.length === 0) return;
+    try {
+      const read = await Promise.all(images.map(readScreenshot));
+      setImageError(screenshots.length + read.length > MAX_SCREENSHOTS ? `At most ${MAX_SCREENSHOTS} screenshots per question.` : null);
+      setScreenshots((all) => [...all, ...read].slice(0, MAX_SCREENSHOTS));
+    } catch {
+      setImageError("This image could not be read. Use a PNG or JPEG.");
+    }
+  }
+
+  function onPaste(e: ClipboardEvent) {
+    // Copied text, for example from Excel, can come with a picture of itself: then only the text is wanted.
+    if (e.clipboardData.files.length === 0 || e.clipboardData.types.includes("text/plain")) return;
+    e.preventDefault();
+    void addScreenshots(e.clipboardData.files);
+  }
+
+  function onDrop(e: DragEvent) {
+    if (e.dataTransfer.files.length === 0) return;
+    e.preventDefault();
+    void addScreenshots(e.dataTransfer.files);
   }
 
   // The voice loop outlives a render, so it always calls the latest version of this.
-  const askSpoken = useRef<(q: string) => Promise<string | null>>(async () => null);
-  askSpoken.current = (q) => {
+  const askSpoken = useRef<(q: string, onDraft: (text: string) => void) => Promise<string | null>>(async () => null);
+  askSpoken.current = (q, onDraft) => {
     const question = q.slice(0, MAX_CHARS);
-    return run(question, { question, spoken: true });
+    return run(question, { question, spoken: true, language: chosenLanguage() }, false, undefined, { onDraft });
   };
 
   function startVoice() {
-    voice.current ??= new VoiceConversation((q) => askSpoken.current(q), setVoiceView);
+    voice.current ??= new VoiceConversation((q, onDraft) => askSpoken.current(q, onDraft), setVoiceView);
     void voice.current.start();
   }
 
@@ -180,6 +237,21 @@ export default function App() {
     setConversationId(c.id);
     setInput("");
     if (narrow()) setShowHistory(false);
+  }
+
+  function openReport(s: Schedule, changesOnly: boolean) {
+    if (busy || !s.response) return;
+    const inputs = Object.values(s.inputs).filter(Boolean).join("\n");
+    const answer = changesOnly && s.changes ? s.changes : s.response.answer;
+    const task = { id: s.task, title: s.title, inputs: s.inputs };
+    setMessages([
+      { id: nextId.current++, role: "user", text: `${s.title} (weekly${changesOnly ? ", changes only" : ""}): ${inputs}` },
+      // "Run again and compare" needs the whole report.
+      { id: nextId.current++, role: "agent", text: answer, response: { ...s.response, answer }, task: changesOnly ? undefined : task },
+    ]);
+    setSelected(s.platforms);
+    setSessionId(s.response.session_id ?? null);
+    setConversationId(null);
   }
 
   function removeConversation(c: Conversation) {
@@ -277,7 +349,8 @@ export default function App() {
             <p>Claude reads the code (read-only) and explains it with file and line references.</p>
             <Templates draft={input} onUse={useTemplate} />
             {tasks.length > 0 && <h2 className="tools-title">Tools</h2>}
-            <Tools tasks={tasks} platforms={selected} ready={repoReady} onRun={(t) => runTask(t)} />
+            <Tools tasks={tasks} platforms={selected} ready={repoReady} onRun={(t) => runTask(t)} onScheduled={() => setSchedulesVersion((v) => v + 1)} />
+            <Schedules labels={LABELS} version={schedulesVersion} onOpen={openReport} />
           </div>
         )}
         {messages.map((m) => (
@@ -287,13 +360,18 @@ export default function App() {
             onRunAgain={m.task && !busy && repoReady ? () => runTask(m.task!, m.response?.answer) : undefined}
           />
         ))}
+        {busy && draft && (
+          <div className="row">
+            <div className="bubble agent"><Markdown text={draft} live /></div>
+          </div>
+        )}
         {busy && (
           <div className="row">
             <div className="bubble agent loading" role="status" aria-live="polite">
               <span className="dot" /><span className="dot" /><span className="dot" />
               <div className="loading-text">
-                <div>Claude is reading the code… {duration(elapsed)}</div>
-                {progress.map((line, i) => <div key={i} className="progress-line">{line}</div>)}
+                <div>{draft ? "Claude is writing…" : "Claude is reading the code…"} {duration(elapsed)}</div>
+                {!draft && progress.map((line, i) => <div key={i} className="progress-line">{line}</div>)}
               </div>
               <button type="button" className="ghost stop" onClick={() => abort.current?.abort()}>Stop</button>
             </div>
@@ -302,18 +380,36 @@ export default function App() {
         <div ref={endRef} />
       </main>
 
-      <form className="composer" onSubmit={onSubmit}>
+      <form className="composer" onSubmit={onSubmit} onDragOver={(e) => e.preventDefault()} onDrop={onDrop}>
         {voiceView.state !== "off" && (
           <VoiceBar
             view={voiceView}
             busy={busy}
-            onListen={() => voice.current?.listen()}
+            onListen={() => {
+              if (busy) abort.current?.abort(); // the rest of the reply is no longer wanted
+              voice.current?.listen();
+            }}
             onContinue={startVoice}
             onEnd={() => voice.current?.stop()}
             onVoiceChange={() => void voice.current?.preview(voiceView.state)}
+            onLanguageChange={() => {
+              if (!busy) startVoice();
+            }}
           />
         )}
+        {(screenshots.length > 0 || imageError) && (
+          <div className="thumbs">
+            {screenshots.map((s, i) => (
+              <span key={i} className="thumb">
+                <img src={s.thumb} alt={`Screenshot ${i + 1}`} />
+                <button type="button" aria-label={`Remove screenshot ${i + 1}`} onClick={() => setScreenshots((all) => all.filter((_, n) => n !== i))}>×</button>
+              </span>
+            ))}
+            {imageError && <span className="hint" role="alert">{imageError}</span>}
+          </div>
+        )}
         <textarea
+          onPaste={onPaste}
           ref={inputRef}
           value={input}
           onChange={(e) => setInput(e.target.value.slice(0, MAX_CHARS))}
@@ -330,6 +426,26 @@ export default function App() {
         />
         <div className="composer-foot">
           <span className="count">{input.length}/{MAX_CHARS}</span>
+          <input
+            ref={fileRef}
+            type="file"
+            accept="image/png,image/jpeg,image/webp"
+            multiple
+            hidden
+            onChange={(e) => {
+              void addScreenshots([...(e.target.files ?? [])]);
+              e.target.value = ""; // so the same file can be chosen again
+            }}
+          />
+          <button
+            type="button"
+            className="ghost"
+            title="Attach screenshots. You can also paste them or drop them here."
+            onClick={() => fileRef.current?.click()}
+            disabled={busy || !repoReady || screenshots.length >= MAX_SCREENSHOTS}
+          >
+            Screenshot
+          </button>
           <div className="modes" role="group" aria-label="Answer mode">
             {(["fast", "detailed"] as Mode[]).map((m) => (
               <button

@@ -1,18 +1,24 @@
 import { FormEvent, useEffect, useState } from "react";
-import { getRefs } from "../api";
+import { addSchedule, ApiError, getRefs } from "../api";
 import type { RepoPlatform, Task, TaskRun } from "../types";
+import { DAYS, hourLabel } from "./Schedules";
 
 interface Props {
   tasks: Task[];
   platforms: RepoPlatform[];
   ready: boolean;
   onRun: (run: TaskRun) => void;
+  onScheduled: () => void;
 }
 
-export function Tools({ tasks, platforms, ready, onRun }: Props) {
+export function Tools({ tasks, platforms, ready, onRun, onScheduled }: Props) {
   const [open, setOpen] = useState<Task | null>(null);
   const [inputs, setInputs] = useState<Record<string, string>>({});
   const [refs, setRefs] = useState<string[]>([]);
+
+  const [weekday, setWeekday] = useState(0);
+  const [hour, setHour] = useState(10);
+  const [scheduleError, setScheduleError] = useState<string | null>(null);
 
   const wrongCount = !!open?.single_platform && platforms.length !== 1;
   const needsRefs = !!open?.fields.some((f) => f.kind === "ref");
@@ -34,7 +40,7 @@ export function Tools({ tasks, platforms, ready, onRun }: Props) {
     return (
       <div className="tools">
         {tasks.map((t) => (
-          <button key={t.id} type="button" className="tool" onClick={() => { setOpen(t); setInputs({}); }}>
+          <button key={t.id} type="button" className="tool" onClick={() => { setOpen(t); setInputs({}); setScheduleError(null); }}>
             <strong>{t.title}</strong>
             <span>{t.description}</span>
           </button>
@@ -48,6 +54,16 @@ export function Tools({ tasks, platforms, ready, onRun }: Props) {
   function submit(e: FormEvent) {
     e.preventDefault();
     if (open && complete && ready && !wrongCount) onRun({ id: open.id, title: open.title, inputs });
+  }
+
+  function schedule() {
+    if (!open) return;
+    addSchedule({ task: open.id, inputs, platforms, weekday, hour })
+      .then(() => {
+        setOpen(null);
+        onScheduled();
+      })
+      .catch((e: ApiError) => setScheduleError(e.message));
   }
 
   return (
@@ -79,6 +95,19 @@ export function Tools({ tasks, platforms, ready, onRun }: Props) {
         <button type="button" className="ghost" onClick={() => setOpen(null)}>Back</button>
         <button type="submit" className="send" disabled={!complete || !ready || wrongCount}>Run</button>
       </div>
+      {open.schedulable && (
+        <div className="tool-weekly">
+          <span>Or every week, showing what changed:</span>
+          <select aria-label="Day" value={weekday} onChange={(e) => setWeekday(Number(e.target.value))}>
+            {DAYS.map((d, i) => <option key={d} value={i}>{d}</option>)}
+          </select>
+          <select aria-label="Time" value={hour} onChange={(e) => setHour(Number(e.target.value))}>
+            {Array.from({ length: 24 }, (_, h) => <option key={h} value={h}>{hourLabel(h)}</option>)}
+          </select>
+          <button type="button" className="ghost" disabled={!complete || !ready} onClick={schedule}>Schedule</button>
+          {scheduleError && <p className="hint" role="alert">{scheduleError}</p>}
+        </div>
+      )}
     </form>
   );
 }

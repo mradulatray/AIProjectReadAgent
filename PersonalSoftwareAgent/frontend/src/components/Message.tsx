@@ -2,10 +2,11 @@ import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import { Prism as SyntaxHighlighter } from "react-syntax-highlighter";
 import { oneDark, oneLight } from "react-syntax-highlighter/dist/esm/styles/prism";
-import { ReactNode, useEffect, useMemo, useRef, useState } from "react";
+import { memo, ReactNode, useEffect, useMemo, useRef, useState } from "react";
 import { ApiError, openFile } from "../api";
 import { copy, download, tableRows, toCsv, toHtml, toTsv } from "../export";
 import type { Citation, Message as MessageType } from "../types";
+import { Diagram } from "./Diagram";
 
 const darkQuery = window.matchMedia("(prefers-color-scheme: dark)");
 
@@ -98,7 +99,10 @@ function details(message: MessageType): string {
 
 export const duration = (s: number) => (s < 60 ? `${s}s` : `${Math.floor(s / 60)}m ${s % 60}s`);
 
-export function Message({ message, onRunAgain }: { message: MessageType; onRunAgain?: () => void }) {
+const NO_CITATIONS: Citation[] = [];
+
+/** `live`: the text is still being written, so a diagram may be incomplete. */
+export function Markdown({ text: source, citations = NO_CITATIONS, live = false }: { text: string; citations?: Citation[]; live?: boolean }) {
   const dark = useIsDark();
   // Stable between renders, so tables and buttons keep their state while the page updates.
   const components = useMemo<Components>(() => ({
@@ -109,11 +113,11 @@ export function Message({ message, onRunAgain }: { message: MessageType; onRunAg
       const match = /language-(\w+)/.exec(className ?? "");
       const text = String(children).replace(/\n$/, "");
       if (!match) {
-        const citation = findCitation(text, message.response?.citations ?? []);
+        const citation = findCitation(text, citations);
         if (citation) return <OpenFile citation={citation} label={text} className="inline-ref" />;
         return <code className="inline" {...props}>{children}</code>;
       }
-      return (
+      const highlighted = (
         <SyntaxHighlighter
           language={match[1]}
           style={dark ? oneDark : oneLight}
@@ -122,13 +126,26 @@ export function Message({ message, onRunAgain }: { message: MessageType; onRunAg
           {text}
         </SyntaxHighlighter>
       );
+      return match[1] === "mermaid" && !live ? <Diagram source={text} dark={dark} fallback={highlighted} /> : highlighted;
     },
-  }), [dark, message]);
+  }), [dark, citations, live]);
 
+  return (
+    <div className="markdown">
+      <ReactMarkdown remarkPlugins={[remarkGfm]} components={components}>{source}</ReactMarkdown>
+    </div>
+  );
+}
+
+// Memoised, so long answers are not drawn again for every part of a new one.
+export const Message = memo(function Message({ message, onRunAgain }: { message: MessageType; onRunAgain?: () => void }) {
   if (message.role === "user") {
     return (
       <div className="row row-user">
-        <div className="bubble user">{message.text}</div>
+        <div className="bubble user">
+          {message.text}
+          {message.thumbs && <div className="thumbs">{message.thumbs.map((t, i) => <img key={i} src={t} alt={`Screenshot ${i + 1}`} />)}</div>}
+        </div>
       </div>
     );
   }
@@ -159,11 +176,7 @@ export function Message({ message, onRunAgain }: { message: MessageType; onRunAg
               : "No code references for this answer"}
           </div>
         )}
-        <div className="markdown">
-          <ReactMarkdown remarkPlugins={[remarkGfm]} components={components}>
-            {r?.answer ?? message.text}
-          </ReactMarkdown>
-        </div>
+        <Markdown text={r?.answer ?? message.text} citations={r?.citations} />
         {r && r.citations.length > 0 && (
           <details className="sources">
             <summary>Sources ({r.citations.length})</summary>
@@ -186,4 +199,4 @@ export function Message({ message, onRunAgain }: { message: MessageType; onRunAg
       </div>
     </div>
   );
-}
+});

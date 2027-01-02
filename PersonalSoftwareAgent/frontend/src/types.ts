@@ -43,7 +43,7 @@ export interface TaskField {
   placeholder: string;
   required: boolean;
   multiline: boolean;
-  kind: "text" | "ref";
+  kind: "text" | "ref" | "ticket";
 }
 
 export interface Task {
@@ -52,6 +52,7 @@ export interface Task {
   description: string;
   fields: TaskField[];
   single_platform: boolean;
+  schedulable: boolean;
 }
 
 export interface TaskRun {
@@ -67,8 +68,25 @@ export interface Message {
   response?: ChatResponse;
   error?: string;
   seconds?: number;
+  thumbs?: string[]; // small previews of the attached screenshots
   // Set on the answer of a tool, so it can be run again and compared.
   task?: TaskRun;
+}
+
+export interface Schedule {
+  id: string;
+  task: string;
+  title: string;
+  inputs: Record<string, string>;
+  platforms: RepoPlatform[];
+  weekday: number; // Monday is 0
+  hour: number;
+  next_run: number;
+  last_run: number | null;
+  error: string | null;
+  response: ChatResponse | null;
+  changes: string | null;
+  running: boolean;
 }
 
 export interface Conversation {

@@ -16,6 +16,7 @@ import subprocess
 import tempfile
 import time
 from dataclasses import dataclass
+from pathlib import Path
 from typing import AsyncIterator, Awaitable, Callable, List, Optional, Union
 
 from .config import SECRET_DIRS, SECRET_FILE_GLOBS, Settings
@@ -56,6 +57,10 @@ SPOKEN REPLY: the user is talking to you and this reply will be read aloud. This
 - If important detail is left out, offer it in one short closing question.
 - The question comes from speech recognition, so read misheard words by their sound and context (for example "you be a events" means UBA events).
 - If you must ask for clarification, ask one short question as a plain sentence, not a list."""
+
+
+HINDI_PROMPT = """
+- Answer in simple, everyday Hindi written in Devanagari, the way colleagues talk. Keep technical words and names from the code in English. The question may be Hindi or Hinglish. Keep the words CONFIDENCE and SOURCES in English."""
 
 
 def build_system_prompt(repos: List[RepoInfo], threshold: int = 80) -> str:
@@ -112,6 +117,56 @@ def strip_sources(text: str) -> str:
     return SOURCES_PATTERN.sub("", text).strip()
 
 
+SOURCES_MARK = "SOURCES:"
+SOURCES_LINE = re.compile(r"^[ \t]*(?:#+[ \t]*)?\**SOURCES\b", re.MULTILINE)
+
+
+def visible_draft(text: str) -> str:
+    """The part of an unfinished reply that can be shown: no CONFIDENCE line and no SOURCES list.
+
+    Empty until the CONFIDENCE line is complete, because text without it is only a remark between two searches.
+    The result only ever grows as more text arrives.
+    """
+    match = CONFIDENCE_PATTERN.match(text)
+    if not match or "\n" not in text.lstrip():
+        return ""
+    body = text[match.end():].lstrip()
+    sources = SOURCES_LINE.search(body)
+    if sources:
+        return body[:sources.start()].rstrip()
+    head, _, last = body.rpartition("\n")
+    # The last line may still turn into the SOURCES marker: wait for more of it.
+    return head.rstrip() if SOURCES_MARK.startswith(last.strip(" \t#*")) else body
+
+
+@dataclass
+class Draft:
+    """More text of the answer being written. `reset` means that the text so far was not the answer."""
+    text: str = ""
+    reset: bool = False
+
+
+class DraftReader:
+    def __init__(self) -> None:
+        self.text = ""
+        self.sent = 0
+
+    def read(self, event: dict) -> Optional[Draft]:
+        if event.get("type") != "stream_event" or event.get("parent_tool_use_id"):
+            return None
+        inner = event.get("event") or {}
+        if inner.get("type") == "message_start":
+            had_text, self.text, self.sent = self.sent > 0, "", 0
+            return Draft(reset=True) if had_text else None
+        delta = inner.get("delta") or {}
+        if inner.get("type") != "content_block_delta" or delta.get("type") != "text_delta":
+            return None
+        self.text += str(delta.get("text") or "")
+        visible = visible_draft(self.text)
+        new, self.sent = visible[self.sent:], max(self.sent, len(visible))
+        return Draft(new) if new else None
+
+
 class ClaudeError(Exception):
     def __init__(self, code: str, message: str):
         super().__init__(message)
@@ -139,7 +194,7 @@ def _permission_settings() -> str:
 
 def build_command(
     settings: Settings, session_id: Optional[str], repos: List[RepoInfo], fast: bool = False, stream: bool = False,
-    spoken: bool = False,
+    spoken: bool = False, hindi: bool = False, attachments: Optional[Path] = None,
 ) -> List[str]:
     cmd = [
         settings.claude_bin,
@@ -151,13 +206,15 @@ def build_command(
         "--permission-mode", "dontAsk",
         "--strict-mcp-config",
         "--settings", _permission_settings(),
-        "--append-system-prompt", build_system_prompt(repos, settings.confidence_threshold) + (SPOKEN_PROMPT if spoken else ""),
+        "--append-system-prompt", build_system_prompt(repos, settings.confidence_threshold) + (SPOKEN_PROMPT if spoken else "") + (HINDI_PROMPT if spoken and hindi else ""),
     ]
     # The first repo is the working directory; any others are added as readable folders.
     for extra in repos[1:]:
         cmd += ["--add-dir", str(extra.root)]
+    if attachments:
+        cmd += ["--add-dir", str(attachments)]
     if stream:
-        cmd += ["--verbose"]  # required by stream-json
+        cmd += ["--verbose", "--include-partial-messages"]  # stream-json requires --verbose
     model = (settings.claude_fast_model if fast else settings.claude_model).strip()
     if model:
         cmd += ["--model", model]
@@ -167,12 +224,13 @@ def build_command(
 
 
 def ask_claude(repos: List[RepoInfo], question: str, settings: Settings, session_id: Optional[str] = None,
-               fast: bool = False, timeout: Optional[int] = None, spoken: bool = False) -> ClaudeAnswer:
+               fast: bool = False, timeout: Optional[int] = None, spoken: bool = False,
+               hindi: bool = False, attachments: Optional[Path] = None) -> ClaudeAnswer:
     timeout = timeout or settings.claude_timeout_seconds
     # The question goes in on stdin, never as an argument, so it cannot be read as a CLI flag.
     try:
         proc = subprocess.run(
-            build_command(settings, session_id, repos, fast, spoken=spoken),
+            build_command(settings, session_id, repos, fast, spoken=spoken, hindi=hindi, attachments=attachments),
             input=question,
             cwd=str(repos[0].root),
             capture_output=True,
@@ -258,9 +316,10 @@ def _kill(proc: asyncio.subprocess.Process) -> None:
 
 async def stream_claude(
     repos: List[RepoInfo], question: str, settings: Settings, session_id: Optional[str], fast: bool, timeout: int,
-    disconnected: Callable[[], Awaitable[bool]], spoken: bool = False,
-) -> AsyncIterator[Union[str, ClaudeAnswer]]:
-    """Like ask_claude, but yields progress lines before the final answer.
+    disconnected: Callable[[], Awaitable[bool]], spoken: bool = False, hindi: bool = False,
+    attachments: Optional[Path] = None,
+) -> AsyncIterator[Union[str, Draft, ClaudeAnswer]]:
+    """Like ask_claude, but yields progress lines and the answer as it is written before the final answer.
 
     Claude is stopped as soon as the caller goes away, so an abandoned question uses no more quota.
     """
@@ -269,7 +328,7 @@ async def stream_claude(
         stdin.seek(0)
         try:
             proc = await asyncio.create_subprocess_exec(
-                *build_command(settings, session_id, repos, fast, stream=True, spoken=spoken),
+                *build_command(settings, session_id, repos, fast, stream=True, spoken=spoken, hindi=hindi, attachments=attachments),
                 stdin=stdin, stdout=asyncio.subprocess.PIPE, stderr=stderr,
                 cwd=str(repos[0].root), start_new_session=True, limit=32 * 1024 * 1024,
             )
@@ -277,6 +336,7 @@ async def stream_claude(
             raise _not_installed(settings)
         deadline = time.monotonic() + timeout
         result = None
+        reader = DraftReader()
         try:
             while True:
                 try:
@@ -290,12 +350,17 @@ async def stream_claude(
                     continue
                 if not line:
                     break
+                if time.monotonic() > deadline:  # checked here too: partial messages can arrive without a pause
+                    raise _timed_out(timeout)
                 try:
                     event = json.loads(line)
                 except json.JSONDecodeError:
                     continue
                 if event.get("type") == "result":
                     result = event
+                draft = reader.read(event)
+                if draft:
+                    yield draft
                 for text in _describe(event, repos):
                     yield text
             await proc.wait()

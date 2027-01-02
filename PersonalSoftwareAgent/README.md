@@ -123,13 +123,21 @@ The start page has question templates (`[brackets]` mark the part to fill in; yo
 
 Each tool is a short form that runs a prepared, read-only task on the selected platforms (`backend/app/tasks.py`):
 - **UBA tracking audit**, **Platform gap report**, **Change impact check**, **Requirement to plan**, **Bug investigator** (paste a Jira ticket or crash log), **Test case generator**.
+- **Merge request review** takes a branch (compared with the default branch, or the one you enter) or a GitLab merge request link, and reports risks, affected screens and missing tests. A branch needs no setup, but fetch it first. A link needs `GITLAB_URL` and `GITLAB_TOKEN`.
+- **Flow diagram** draws a flow from the code, one column per platform, followed by a table of steps. The diagram can be downloaded as SVG.
 - **Release check** compares two branches or tags of one platform. The backend runs read-only `git log` and `git diff`, leaves out secret and generated files, and gives Claude the result. Very large releases are cut short, and the report says so.
+
+**Jira**: in Requirement to plan, Bug investigator and Test case generator, enter just a ticket ID (`APP-123`) or its link. The backend fetches the ticket, its acceptance criteria and its latest 10 comments, and passes them to Claude. This needs `JIRA_URL`, `JIRA_TOKEN` and, for Jira Cloud, `JIRA_EMAIL`. Without them, paste the text.
+
+**Weekly reports**: the UBA tracking audit and the Platform gap report can be scheduled from their form. Each run is compared with the last one, and **What changed** shows only the differences. Reports run while the agent is running, one after the other; a missed one runs at the next start. They use Detailed mode and your Claude usage. They are saved in `runtime/schedules.json` and can be seen only on this Mac.
 
 **Run again and compare** under a tool's answer repeats it and lists what changed since that report.
 
 ### Answers
 
 - **Fast / Detailed**: Fast uses `CLAUDE_FAST_MODEL`. The mode, time and approximate usage are shown under each answer.
+- Answers appear while Claude writes them. Most of the waiting time is Claude reading the code, and Claude sometimes sends its text in large pieces.
+- **Screenshot**: attach up to 3 images to a question with the button, by pasting or by dropping them. They are kept in a temporary folder only while the question runs; the history keeps small previews.
 - **Stop** ends the question and the Claude process at once.
 - **Copy table** pastes as a real table into Excel, Google Sheets and Jira; **Download for Excel** saves a CSV.
 - Click a file reference to open it at that line (Xcode for iOS; otherwise Android Studio, VS Code, Cursor or a JetBrains editor, whichever is installed). Option-click copies the path.
@@ -160,6 +168,8 @@ The **History** panel lists past conversations (up to 100). Click one to reopen 
 | `CLAUDE_FAST_MODEL` | sonnet | Model for the Fast switch |
 | `CLAUDE_TIMEOUT_SECONDS` | 300 | Max time per answer |
 | `TASK_TIMEOUT_SECONDS` | 900 | Max time per tool run |
+| `JIRA_URL`, `JIRA_EMAIL`, `JIRA_TOKEN` | (unset) | Read Jira tickets by ID. Email for Jira Cloud only |
+| `GITLAB_URL`, `GITLAB_TOKEN` | (unset) | Read merge request links. Scope `read_api` |
 | `CORS_ORIGINS` | localhost:5173 | Allowed frontend origins |
 | `LOG_LEVEL` | INFO | Backend log level |
 
@@ -168,6 +178,8 @@ The **History** panel lists past conversations (up to 100). Click one to reopen 
 Click **Voice** next to Send, allow the microphone, and talk. The question is sent when you pause, the reply is read aloud, and then it listens again. **Interrupt** cuts a reply short, **End voice** turns it off. Everything also appears in the chat.
 
 - **Voice and speed**: choose them in the voice bar; a sample plays when you are not in the middle of a question. The app starts with the English voice set in System Settings > Accessibility > Spoken Content (Read & Speak on newer macOS), including Siri voices such as Aman. More voices can be downloaded there under Manage Voices.
+- **Language**: choose English or Hindi / Hinglish in the voice bar. Hindi replies use the Hindi voice of macOS; technical words stay in English.
+- The reply is read sentence by sentence while it is being written.
 - Voice uses Fast mode and asks for short spoken answers. Claude still reads the code first, so a reply takes a while.
 - It works in Chrome and Safari on this Mac (`http://localhost:5173`), not in Brave. Browsers block the microphone on the plain `http://` network address.
 - Your speech is recognised on the device when the browser has its speech model installed (Chrome is asked to download it in the background). Otherwise the app asks before using the browser maker's online speech service. Replies are read by this Mac with the macOS `say` command, not by an online service.
@@ -176,7 +188,9 @@ Click **Voice** next to Send, allow the microphone, and talk. The question is se
 
 - `GET /api/health`: repo state, Claude CLI version.
 - `POST /api/chat` with `{"question": "...", "platforms": ["ios", "android"], "session_id": "<optional, from the previous answer>"}`. It returns `answer` (Markdown), `citations`, `verified` (true when at least one citation was checked) and `session_id`.
-- `POST /api/chat/stream`: same body, answered as one JSON object per line (`progress`, then `done` or `error`). Both also accept `mode` (`fast` or `detailed`), `spoken` (true for a short answer to read aloud), and `task` with `inputs` instead of `question`.
+- `POST /api/chat/stream`: same body, answered as one JSON object per line (`progress` and `delta`, the next part of the answer; `reset` when the text so far was not the answer; then `done` or `error`). Both also accept `mode` (`fast` or `detailed`), `spoken` (true for a short answer to read aloud), and `task` with `inputs` instead of `question`.
+- `images` (up to 3 PNG or JPEG files, base64) can be sent with a question.
+- `GET /api/schedules`, `POST /api/schedules`, `POST /api/schedules/{id}/run`, `POST /api/schedules/{id}/delete` (this Mac only).
 - `GET /api/voices`, `POST /api/speak` with `{"text": "...", "voice": "Aman", "speed": 1}` (returns WAV audio).
 - `GET /api/tasks`, `GET /api/refs?platform=ios`, `POST /api/open`.
 

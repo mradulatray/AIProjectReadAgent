@@ -1,7 +1,7 @@
 // Hands-free conversation: listen, ask, read the reply aloud, listen again.
 // Listening uses the browser's speech recognition. Replies are spoken by the backend with the voices of this Mac,
 // because browsers do not offer the natural ones to web pages.
-import { getSpeech } from "./api";
+import { getSpeech, type Language } from "./api";
 import { readStored, writeStored } from "./storage";
 
 export type VoiceState = "off" | "preparing" | "listening" | "thinking" | "speaking" | "paused";
@@ -62,20 +62,58 @@ export function speakable(markdown: string): string {
     .trim();
 }
 
-const VOICE_KEY = "code-agent.voice-name.v2";
+const voiceKey = (language: Language) => `code-agent.voice-name.v2${language === "en" ? "" : `.${language}`}`;
+const LANGUAGE_KEY = "code-agent.voice-language.v1";
 const SPEED_KEY = "code-agent.voice-speed.v1";
 export const SPEEDS = [0.75, 0.9, 1, 1.15, 1.3];
 const DEFAULT_SPEED = 1;
 const MAX_PART = 1500; // the backend accepts 2000 characters at a time
 
+const PHRASES: Record<Language, { checking: string; sample: string }> = {
+  en: { checking: "Let me check the code.", sample: "This is how I will read the answers." },
+  hi: { checking: "एक मिनट, कोड देखते हैं।", sample: "जवाब इस आवाज़ में सुनाई देंगे।" },
+};
+
+export const chosenLanguage = (): Language => (readStored<Language>(LANGUAGE_KEY, "en") === "hi" ? "hi" : "en");
+export const saveLanguage = (language: Language) => writeStored(LANGUAGE_KEY, language);
+
 /** Empty until one is chosen: the backend then uses the voice set in macOS. */
-export const chosenVoice = (): string => readStored(VOICE_KEY, "");
+export const chosenVoice = (): string => readStored(voiceKey(chosenLanguage()), "");
 export const chosenSpeed = (): number => {
   const saved = readStored(SPEED_KEY, DEFAULT_SPEED);
   return SPEEDS.includes(saved) ? saved : DEFAULT_SPEED;
 };
-export const saveVoice = (name: string) => writeStored(VOICE_KEY, name);
+export const saveVoice = (name: string) => writeStored(voiceKey(chosenLanguage()), name);
 export const saveSpeed = (speed: number) => writeStored(SPEED_KEY, speed);
+
+const sentences = (markdown: string): string[] =>
+  speakable(markdown).replace(/([.!?।])\s+/g, "$1\n").split(/\n+/).filter((p) => /[\p{L}\p{N}]/u.test(p));
+
+/** Hands out the sentences of a reply while it is still being written. */
+class SpokenReply {
+  private text = "";
+  private given = 0;
+  private finished = false;
+  private wake: () => void = () => undefined;
+
+  update(text: string, finished = false): void {
+    if (text.length < this.text.length && !finished) this.given = 0; // it starts over
+    this.text = text;
+    this.finished = finished;
+    this.wake();
+  }
+
+  /** The next sentence, or null after the last one. */
+  async next(): Promise<string | null> {
+    for (;;) {
+      const all = sentences(this.text);
+      // The last sentence may still grow.
+      if (this.given < (this.finished ? all.length : all.length - 1)) return all[this.given++];
+      if (this.finished) return null;
+      await new Promise<void>((resolve) => (this.wake = resolve));
+    }
+  }
+}
 
 export class VoiceConversation {
   private turn = 0; // callbacks of an older turn are ignored
@@ -86,10 +124,13 @@ export class VoiceConversation {
   private source: AudioBufferSourceNode | null = null; // the sentence being played
   private loading = new AbortController(); // sentences being prepared
   private local = false;
-  private lang = navigator.language || "en-US";
+  private lang = "en-US";
 
-  /** `ask` resolves to the reply, or null when there is none (stopped or failed; the chat shows why). */
-  constructor(private ask: (question: string) => Promise<string | null>, private show: (view: VoiceView) => void) {}
+  /**
+   * `ask` reports the reply while it is written, and resolves to the whole reply, or to null when there is none
+   * (stopped or failed; the chat shows why).
+   */
+  constructor(private ask: (question: string, onDraft: (text: string) => void) => Promise<string | null>, private show: (view: VoiceView) => void) {}
 
   async start(): Promise<void> {
     // Created during the click: browsers block sound that does not follow one.
@@ -138,7 +179,9 @@ export class VoiceConversation {
 
     this.local = false;
     let downloading = false;
-    const langs = [...new Set([navigator.language, ...(navigator.language.startsWith("en") ? ["en-US"] : [])])];
+    // Hindi recognition also understands Hinglish, and writes it in Devanagari.
+    const english = navigator.language?.startsWith("en") ? navigator.language : "en-US";
+    const langs = chosenLanguage() === "hi" ? ["hi-IN"] : [...new Set([english, "en-US"])];
     for (const lang of Recognizer.available ? langs : []) {
       const options = { langs: [lang], processLocally: true };
       try {
@@ -160,7 +203,7 @@ export class VoiceConversation {
         // Not usable for this language: try the next one.
       }
     }
-    this.lang = navigator.language || "en-US";
+    this.lang = langs[0];
     if (readStored(ONLINE_OK_KEY, false)) return null;
     const ok = window.confirm(
       "On-device speech recognition is not ready in this browser, so your voice may be sent to the browser maker's online speech service (Google for Chrome, Apple for Safari).\n\nUse voice anyway?",
@@ -225,9 +268,9 @@ export class VoiceConversation {
   async preview(state: VoiceState): Promise<void> {
     if (state !== "listening" && state !== "paused") return;
     const turn = this.reset(); // also closes the microphone, so it does not hear the sample
-    const sample = "This is how I will read the answers.";
+    const { sample } = PHRASES[chosenLanguage()];
     if (state === "listening") this.show({ state: "speaking", text: sample });
-    const spoken = await this.say(sample, turn);
+    const spoken = await this.sayText(sample, turn);
     if (turn !== this.turn) return;
     if (!spoken) this.pause("This voice could not be played. Choose another one.");
     else if (state === "listening") this.listen();
@@ -236,34 +279,52 @@ export class VoiceConversation {
   private async submit(question: string): Promise<void> {
     const turn = this.reset();
     this.show({ state: "thinking", text: question });
-    void this.say("Let me check the code.", turn);
-    const reply = await this.ask(question);
+    void this.sayText(PHRASES[chosenLanguage()].checking, turn);
+    const spoken = new SpokenReply();
+    let reply: string | null = null;
+    void this.ask(question, (text) => spoken.update(text)).then((answer) => {
+      reply = answer;
+      spoken.update(answer ?? "", true);
+    });
+    const first = await spoken.next();
     if (turn !== this.turn) return;
-    if (reply === null) return this.pause("No answer this time. See the chat for details.");
-    const speaking = this.reset();
-    this.show({ state: "speaking", text: "" });
-    const spoken = await this.say(speakable(reply), speaking);
-    if (speaking !== this.turn) return;
-    if (spoken) this.listen();
-    else this.pause("The reply could not be read aloud. It is in the chat.");
+    if (first !== null) {
+      const speaking = this.reset(); // also ends the "let me check" sentence
+      this.show({ state: "speaking", text: "" });
+      let started = false;
+      const said = await this.say(async () => (started ? spoken.next() : ((started = true), first)), speaking);
+      if (speaking !== this.turn) return;
+      if (!said) return this.pause("The reply could not be read aloud. It is in the chat.");
+    }
+    if (reply === null) return this.pause("No complete answer this time. See the chat for details.");
+    if (first === null) return this.pause("There was nothing to read aloud. The reply is in the chat.");
+    this.listen();
+  }
+
+  private sayText(text: string, turn: number): Promise<boolean> {
+    const parts = sentences(text);
+    return this.say(async () => parts.shift() ?? null, turn);
   }
 
   /** Resolves to true once everything was read, false if it could not be. */
-  private async say(text: string, turn: number): Promise<boolean> {
+  private async say(nextSentence: () => Promise<string | null>, turn: number): Promise<boolean> {
     // One sentence at a time, so the first is heard soon. The next one is prepared while the current one plays.
-    const parts = text.replace(/([.!?])\s+/g, "$1\n").split(/\n+/).filter((p) => /[\p{L}\p{N}]/u.test(p));
     const audio = this.audio;
-    if (parts.length === 0 || !audio) return false;
+    if (!audio) return false;
     const { signal } = this.loading;
-    const load = async (part: string) =>
-      audio.decodeAudioData(await getSpeech(part.slice(0, MAX_PART), chosenVoice(), chosenSpeed(), signal));
+    const load = async (): Promise<AudioBuffer | null> => {
+      const part = await nextSentence();
+      if (part === null || turn !== this.turn) return null;
+      return audio.decodeAudioData(await getSpeech(part.slice(0, MAX_PART), chosenVoice(), chosenSpeed(), chosenLanguage(), signal));
+    };
     try {
-      let next: Promise<AudioBuffer> | undefined = load(parts[0]);
-      for (let i = 0; next; i++) {
-        const buffer: AudioBuffer = await next;
+      let next = load();
+      for (;;) {
+        const buffer = await next;
         if (turn !== this.turn) return false;
-        next = i + 1 < parts.length ? load(parts[i + 1]) : undefined;
-        next?.catch(() => undefined); // handled when it is awaited
+        if (!buffer) return true;
+        next = load();
+        next.catch(() => undefined); // handled when it is awaited
         if (audio.state !== "running") await audio.resume(); // Safari pauses it while the microphone is open
         if (turn !== this.turn) return false;
         await new Promise<void>((resolve) => {
@@ -276,7 +337,6 @@ export class VoiceConversation {
         });
         if (turn !== this.turn) return false;
       }
-      return true;
     } catch {
       return false;
     }

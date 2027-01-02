@@ -105,6 +105,13 @@ class Settings(BaseSettings):
     confidence_threshold: int = 80
     question_max_chars: int = 2_000
 
+    # Jira and GitLab, for ticket IDs and merge request links. Read-only tokens are enough.
+    jira_url: str = ""
+    jira_email: str = ""  # Jira Cloud only
+    jira_token: str = ""
+    gitlab_url: str = ""
+    gitlab_token: str = ""
+
     cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
     log_level: str = "INFO"
     # Set to let other devices on the network use the dashboard after logging in. Empty: this Mac only.

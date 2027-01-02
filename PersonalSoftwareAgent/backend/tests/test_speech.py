@@ -62,3 +62,10 @@ def test_speak_failure_and_bad_input(client, mac):
     assert client.post("/api/speak", json={"text": "hi"}).json()["error"]["code"] == "speech_failed"
     assert client.post("/api/speak", json={"text": ""}).status_code == 422
     assert client.post("/api/speak", json={"text": "hi", "speed": 9}).status_code == 422
+
+
+def test_hindi_voices(client, mac):
+    assert client.get("/api/voices?language=hi").json()["voices"] == [{"name": "Lekha", "lang": "hi-IN"}]
+    client.post("/api/speak", json={"text": "नमस्ते", "language": "hi"})
+    cmd, kwargs = mac["calls"][0]
+    assert cmd[cmd.index("-v") + 1] == "Lekha" and kwargs["input"] == "नमस्ते"
